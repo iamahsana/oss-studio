@@ -97,7 +97,6 @@ import com.iamahsana.ossstudio.scene.model.clampedToCanvas
 import com.iamahsana.ossstudio.scene.model.rotatedBounds
 import com.iamahsana.ossstudio.scene.model.SceneProject
 import com.iamahsana.ossstudio.scene.model.CanvasOrientation
-import com.iamahsana.ossstudio.scene.model.SceneLayoutVariant
 import com.iamahsana.ossstudio.scene.model.Scene
 import com.iamahsana.ossstudio.scene.model.CropRect
 import com.iamahsana.ossstudio.scene.model.SceneProjectEditor
@@ -158,24 +157,9 @@ fun SceneEditorScreen(
         ?: currentProject.scenes.firstOrNull()
     val editorProject = remember(currentProject, editingOrientation) {
         val active = activeSceneForEditing
-        val alternate = active?.alternateLayout
-        if (active == null || alternate == null || alternate.canvas.orientation != editingOrientation) {
-            currentProject
-        } else {
-            val primaryAsAlternate = SceneLayoutVariant(
-                canvas = active.canvas,
-                backgroundArgb = active.backgroundArgb,
-                elements = active.elements
-            )
-            currentProject.copy(scenes = currentProject.scenes.map { sceneItem ->
-                if (sceneItem.id == active.id) sceneItem.copy(
-                    canvas = alternate.canvas,
-                    backgroundArgb = alternate.backgroundArgb,
-                    elements = alternate.elements,
-                    alternateLayout = primaryAsAlternate
-                ) else sceneItem
-            })
-        }
+        if (active == null) currentProject else runCatching {
+            SceneProjectEditor.projectForOrientation(currentProject, active.id, editingOrientation)
+        }.getOrDefault(currentProject)
     }
     val latestProject = rememberUpdatedState(editorProject)
     fun applyProject(updated: SceneProject, historyGroup: String? = null) {
@@ -184,24 +168,10 @@ fun SceneEditorScreen(
         val originalScene = canonical.scenes.firstOrNull { it.id == activeId }
         val editedScene = updated.scenes.firstOrNull { it.id == activeId }
         val persisted = if (
-            originalScene?.alternateLayout?.canvas?.orientation == editingOrientation &&
-            editedScene?.alternateLayout != null
+            originalScene != null && activeId != null &&
+            originalScene.alternateLayout?.canvas?.orientation == editingOrientation
         ) {
-            // The editor operates on a temporary project with the chosen layout
-            // promoted to the primary slot. Swap it back before history/autosave.
-            val restored = editedScene.copy(
-                canvas = editedScene.alternateLayout.canvas,
-                backgroundArgb = editedScene.alternateLayout.backgroundArgb,
-                elements = editedScene.alternateLayout.elements,
-                alternateLayout = SceneLayoutVariant(
-                    canvas = editedScene.canvas,
-                    backgroundArgb = editedScene.backgroundArgb,
-                    elements = editedScene.elements
-                )
-            )
-            updated.copy(scenes = updated.scenes.map { item ->
-                if (item.id == activeId) restored else item
-            })
+            SceneProjectEditor.restoreOrientationEdit(canonical, updated, activeId, editingOrientation)
         } else updated
         history.record(persisted, historyGroup)
         historyVersion++
