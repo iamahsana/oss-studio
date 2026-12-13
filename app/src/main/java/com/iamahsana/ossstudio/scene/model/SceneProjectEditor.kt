@@ -164,8 +164,9 @@ object SceneProjectEditor {
             ?: throw IllegalArgumentException("Element does not exist")
         val nextZ = (scene.elements.maxOfOrNull { it.zIndex } ?: -1) + 1
         val transform = original.transform
+        val duplicateId = java.util.UUID.randomUUID().toString()
         val duplicate = original.copy(
-            id = java.util.UUID.randomUUID().toString(),
+            id = duplicateId,
             transform = transform.copy(
                 x = (transform.x + 24f).coerceAtMost((scene.canvas.width - transform.width).coerceAtLeast(0f)),
                 y = (transform.y + 24f).coerceAtMost((scene.canvas.height - transform.height).coerceAtLeast(0f))
@@ -175,9 +176,25 @@ object SceneProjectEditor {
             zIndex = nextZ,
             groupId = null
         )
+        val alternate = scene.alternateLayout?.let { layout ->
+            val alternateOriginal = layout.elements.first { it.id == elementId }
+            val alternateTransform = alternateOriginal.transform
+            val alternateDuplicate = alternateOriginal.copy(
+                id = duplicateId,
+                transform = alternateTransform.copy(
+                    x = (alternateTransform.x + 24f).coerceAtMost((layout.canvas.width - alternateTransform.width).coerceAtLeast(0f)),
+                    y = (alternateTransform.y + 24f).coerceAtMost((layout.canvas.height - alternateTransform.height).coerceAtLeast(0f))
+                ),
+                visible = true,
+                locked = false,
+                zIndex = (layout.elements.maxOfOrNull { it.zIndex } ?: -1) + 1,
+                groupId = null
+            )
+            layout.copy(elements = layout.elements + alternateDuplicate)
+        }
         return project.copy(
             scenes = project.scenes.toMutableList().also {
-                it[sceneIndex] = scene.copy(elements = scene.elements + duplicate)
+                it[sceneIndex] = scene.copy(elements = scene.elements + duplicate, alternateLayout = alternate)
             },
             updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
         )
@@ -196,9 +213,14 @@ object SceneProjectEditor {
         val remaining = scene.elements.filterNot { it.id == elementId }
             .sortedBy { it.zIndex }
             .mapIndexed { index, element -> element.copy(zIndex = index) }
+        val alternate = scene.alternateLayout?.let { layout ->
+            layout.copy(elements = layout.elements.filterNot { it.id == elementId }
+                .sortedBy { it.zIndex }
+                .mapIndexed { index, element -> element.copy(zIndex = index) })
+        }
         return project.copy(
             scenes = project.scenes.toMutableList().also {
-                it[sceneIndex] = scene.copy(elements = remaining)
+                it[sceneIndex] = scene.copy(elements = remaining, alternateLayout = alternate)
             },
             updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
         )
@@ -304,8 +326,29 @@ object SceneProjectEditor {
         require(sceneIndex >= 0) { "Scene does not exist" }
         val scene = project.scenes[sceneIndex]
         val nextZ = (scene.elements.maxOfOrNull { it.zIndex } ?: -1) + 1
+        val added = SceneElement(sourceId = sourceId, zIndex = nextZ)
+        val alternate = scene.alternateLayout?.let { layout ->
+            val scale = minOf(
+                layout.canvas.width.toFloat() / scene.canvas.width,
+                layout.canvas.height.toFloat() / scene.canvas.height
+            )
+            val offsetX = (layout.canvas.width - scene.canvas.width * scale) / 2f
+            val offsetY = (layout.canvas.height - scene.canvas.height * scale) / 2f
+            val transform = added.transform
+            val mapped = added.copy(
+                transform = transform.copy(
+                    x = transform.x * scale + offsetX,
+                    y = transform.y * scale + offsetY,
+                    width = transform.width * scale,
+                    height = transform.height * scale
+                ),
+                zIndex = (layout.elements.maxOfOrNull { it.zIndex } ?: -1) + 1
+            )
+            layout.copy(elements = layout.elements + mapped)
+        }
         val updatedScene = scene.copy(
-            elements = scene.elements + SceneElement(sourceId = sourceId, zIndex = nextZ)
+            elements = scene.elements + added,
+            alternateLayout = alternate
         )
         return project.copy(
             scenes = project.scenes.toMutableList().also { it[sceneIndex] = updatedScene },
@@ -330,9 +373,17 @@ object SceneProjectEditor {
         val moved = ordered.removeAt(fromIndex)
         ordered.add(targetIndex, moved)
         val normalized = ordered.mapIndexed { index, element -> element.copy(zIndex = index) }
+        val alternate = scene.alternateLayout?.let { layout ->
+            val alternateOrdered = layout.elements.sortedBy { it.zIndex }.toMutableList()
+            val alternateFrom = alternateOrdered.indexOfFirst { it.id == elementId }
+            require(alternateFrom >= 0) { "Alternate layout element does not exist" }
+            val alternateMoved = alternateOrdered.removeAt(alternateFrom)
+            alternateOrdered.add(targetIndex.coerceIn(0, alternateOrdered.size), alternateMoved)
+            layout.copy(elements = alternateOrdered.mapIndexed { index, element -> element.copy(zIndex = index) })
+        }
         return project.copy(
             scenes = project.scenes.toMutableList().also {
-                it[sceneIndex] = scene.copy(elements = normalized)
+                it[sceneIndex] = scene.copy(elements = normalized, alternateLayout = alternate)
             },
             updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
         )
@@ -532,7 +583,13 @@ object SceneProjectEditor {
             it.id in removedAssetIds && it.id !in stillUsedAssetIds
         }
         val updatedScenes = project.scenes.map { scene ->
-            scene.copy(elements = scene.elements.filterNot { it.sourceId == sourceId })
+            val remaining = scene.elements.filterNot { it.sourceId == sourceId }
+                .sortedBy { it.zIndex }.mapIndexed { index, element -> element.copy(zIndex = index) }
+            val alternate = scene.alternateLayout?.let { layout ->
+                layout.copy(elements = layout.elements.filterNot { it.sourceId == sourceId }
+                    .sortedBy { it.zIndex }.mapIndexed { index, element -> element.copy(zIndex = index) })
+            }
+            scene.copy(elements = remaining, alternateLayout = alternate)
         }
         return project.copy(
             sources = remainingSources,
