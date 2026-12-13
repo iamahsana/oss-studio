@@ -88,10 +88,12 @@ class ShareScreenOutputLayerController(
         pendingCheck = null
         state = State.WAITING_FOR_SURFACE
 
+        val candidateRef = arrayOfNulls<SurfaceFilterRender>(1)
         val candidate = SurfaceFilterRender { _: SurfaceTexture ->
             checkMainThread()
-            if (state != State.WAITING_FOR_SURFACE || filter !== candidate) return@SurfaceFilterRender
-            val surface = candidate.surface
+            val activeFilter = candidateRef[0] ?: return@SurfaceFilterRender
+            if (state != State.WAITING_FOR_SURFACE || filter !== activeFilter) return@SurfaceFilterRender
+            val surface = activeFilter.surface
             if (surface == null || !surface.isValid) {
                 fail("RootEncoder did not initialize a valid output Surface")
                 return@SurfaceFilterRender
@@ -100,6 +102,7 @@ class ShareScreenOutputLayerController(
             state = State.READY
             listener.onSurfaceReady(outputId, surface)
         }
+        candidateRef[0] = candidate
         filter = candidate
         try {
             glInterface.addFilter(candidate)
