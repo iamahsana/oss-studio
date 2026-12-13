@@ -50,7 +50,8 @@ class DualOutputSessionCoordinator(
         val orientation: Orientation,
         val pipeline: OutputPipeline,
         var state: State = State.NEW,
-        var detail: String? = null
+        var detail: String? = null,
+        var resourcesAllocated: Boolean = false
     )
 
     private val entries = listOf(
@@ -77,6 +78,7 @@ class DualOutputSessionCoordinator(
             }
             val detail = result.exceptionOrNull()?.message
                 ?: if (next == State.FAILED) "Output preparation failed" else null
+            synchronized(this) { entry.resourcesAllocated = next == State.PREPARED }
             update(entry, next, detail)
         }
         return snapshots()
@@ -118,8 +120,7 @@ class DualOutputSessionCoordinator(
     fun stop(): List<OutputSnapshot> {
         entries.forEach { entry ->
             val shouldStop = synchronized(this) {
-                entry.state != State.NEW && entry.state != State.STOPPED &&
-                    entry.state != State.FAILED
+                entry.resourcesAllocated && entry.state != State.STOPPED
             }
             if (!shouldStop) continue
 
@@ -131,6 +132,7 @@ class DualOutputSessionCoordinator(
 
             val released = runCatching { entry.pipeline.release() }
             if (released.isSuccess) {
+                synchronized(this) { entry.resourcesAllocated = false }
                 update(entry, State.STOPPED, null)
             } else {
                 update(entry, State.FAILED, released.exceptionOrNull()?.message ?: "Output release failed")
