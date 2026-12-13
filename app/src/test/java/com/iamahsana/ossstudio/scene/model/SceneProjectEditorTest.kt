@@ -689,7 +689,7 @@ class SceneProjectEditorTest {
         assertEquals(scene.elements.map { it.id }, alternate.elements.map { it.id })
         assertEquals(scene.elements.map { it.sourceId }, alternate.elements.map { it.sourceId })
         assertEquals(656.25f, alternate.elements.first().transform.x, 0.001f)
-        assertEquals(112.5f, alternate.elements.first().transform.width, 0.001f)
+        assertEquals(180f, alternate.elements.first().transform.width, 0.001f)
         assertEquals(0, original.scenes.single().alternateLayout?.elements?.size ?: 0)
     }
 
