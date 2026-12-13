@@ -11,6 +11,7 @@ import com.iamahsana.ossstudio.logging.OssLogLevel
 import com.iamahsana.ossstudio.logging.OssLogger
 import com.iamahsana.ossstudio.scene.editor.SceneCanvasLayerController
 import com.iamahsana.ossstudio.scene.model.SceneProject
+import com.iamahsana.ossstudio.scene.model.SceneLayoutMode
 import com.iamahsana.ossstudio.scene.model.SceneSourceType
 import com.iamahsana.ossstudio.scene.source.screen.ShareScreenLayerController
 import com.iamahsana.ossstudio.scene.source.screen.ShareScreenSessionService
@@ -84,6 +85,19 @@ class AndroidLiveRuntimeFactory(
             val project = sceneProvider()
             if (project == null) {
                 log(OssLogLevel.ERROR, "scene_project_unavailable", "No active scene project was supplied to the LIVE runtime", "SCENE_PROJECT_UNAVAILABLE")
+                return false
+            }
+            // Fail closed until the two independent RootEncoder video pipelines,
+            // per-orientation GL compositors and shared GPU capture are wired here.
+            // In particular, never let the existing MultiStream path send one
+            // orientation to both destinations for a DUAL project.
+            if (project.layoutMode == SceneLayoutMode.DUAL) {
+                log(
+                    OssLogLevel.ERROR,
+                    "dual_live_runtime_not_integrated",
+                    "DUAL layout is saved, but dual LIVE encoders are not yet integrated; use SINGLE output for now",
+                    "DUAL_LIVE_RUNTIME_NOT_INTEGRATED"
+                )
                 return false
             }
             val scene = project.scenes.firstOrNull { it.id == project.activeSceneId } ?: project.scenes.firstOrNull()
