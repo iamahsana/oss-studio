@@ -26,7 +26,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class MediaProjectionGpuFanOut(
     private val outputSurfaces: Map<String, Surface>,
-    private val listener: Listener
+    private val listener: Listener,
+    private val captureWidth: Int = 1280,
+    private val captureHeight: Int = 720
 ) {
     interface Listener {
         fun onReady(inputSurface: Surface)
@@ -62,6 +64,7 @@ class MediaProjectionGpuFanOut(
 
     fun start() {
         require(outputSurfaces.size >= 2) { "Dual output requires at least two consumers" }
+        require(captureWidth > 0 && captureHeight > 0) { "Capture dimensions must be positive" }
         require(outputSurfaces.keys.all { it.isNotBlank() }) { "Output IDs must not be blank" }
         require(outputSurfaces.values.all { it.isValid }) { "All output surfaces must be valid" }
         check(!thread.isAlive) { "Fan-out has already been started" }
@@ -82,7 +85,7 @@ class MediaProjectionGpuFanOut(
                 val texture = createExternalTexture()
                 textureId = texture
                 val surfaceTexture = SurfaceTexture(texture).apply {
-                    setDefaultBufferSize(INPUT_WIDTH, INPUT_HEIGHT)
+                    setDefaultBufferSize(captureWidth, captureHeight)
                     setOnFrameAvailableListener({ source ->
                         if (!stopped.get()) renderFrame(source)
                     }, handler)
@@ -301,8 +304,6 @@ class MediaProjectionGpuFanOut(
     }
 
     companion object {
-        private const val INPUT_WIDTH = 1280
-        private const val INPUT_HEIGHT = 720
         private val QUAD = floatArrayOf(
             -1f, -1f, 0f, 0f,
             1f, -1f, 1f, 0f,
