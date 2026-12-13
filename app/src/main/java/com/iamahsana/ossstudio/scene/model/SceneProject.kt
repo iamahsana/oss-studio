@@ -4,6 +4,37 @@ import java.util.UUID
 
 enum class CanvasOrientation { PORTRAIT, LANDSCAPE }
 
+enum class SceneLayoutMode { SINGLE, DUAL }
+
+data class SceneLayoutVariant(
+    val canvas: CanvasSize,
+    val backgroundArgb: Long = 0xFF000000,
+    val elements: List<SceneElement> = emptyList(),
+    /** Independent opposite-orientation layout; null keeps legacy single-layout scenes unchanged. */
+    val alternateLayout: SceneLayoutVariant? = null
+) {
+    fun layoutFor(orientation: CanvasOrientation): SceneLayoutVariant? = when {
+        canvas.orientation == orientation -> SceneLayoutVariant(canvas, backgroundArgb, elements)
+        alternateLayout?.canvas?.orientation == orientation -> alternateLayout
+        else -> null
+    }
+
+    fun withLayout(variant: SceneLayoutVariant): Scene = if (variant.canvas.orientation == canvas.orientation) {
+        copy(canvas = variant.canvas, backgroundArgb = variant.backgroundArgb, elements = variant.elements)
+    } else {
+        require(variant.canvas.orientation != canvas.orientation)
+        copy(alternateLayout = variant)
+    }
+    init {
+        require(elements.map { it.id }.distinct().size == elements.size) {
+            "Element IDs must be unique within a layout variant"
+        }
+        require(elements.map { it.zIndex }.distinct().size == elements.size) {
+            "Element z-index values must be unique within a layout variant"
+        }
+    }
+}
+
 enum class SceneSourceType {
     TEXT, IMAGE, GIF, VIDEO, SHARE_SCREEN, CAMERA, USB_VIDEO, EXTENSION
 }
@@ -51,7 +82,9 @@ data class SceneProject(
     /** Persisted LIVE output orientation; schema v4 normalizes legacy scenes to this canvas. */
     val liveOrientation: CanvasOrientation = scenes.firstOrNull { it.id == activeSceneId }?.canvas?.orientation
         ?: scenes.firstOrNull()?.canvas?.orientation
-        ?: CanvasOrientation.PORTRAIT
+        ?: CanvasOrientation.PORTRAIT,
+    /** SINGLE preserves legacy projects; DUAL requires an independent alternate layout per scene. */
+    val layoutMode: SceneLayoutMode = SceneLayoutMode.SINGLE
 ) {
     init {
         require(id.isNotBlank())
@@ -80,6 +113,11 @@ data class SceneProject(
         }
         require(activeSceneId == null || scenes.any { it.id == activeSceneId }) {
             "Active scene must belong to this project"
+        }
+        if (layoutMode == SceneLayoutMode.DUAL) {
+            require(scenes.all { it.alternateLayout != null }) {
+                "Dual layout projects require a second orientation layout for every scene"
+            }
         }
     }
 
