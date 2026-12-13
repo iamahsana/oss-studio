@@ -46,6 +46,11 @@ class DualOutputSessionCoordinatorTest {
         assertEquals(DualOutputSessionCoordinator.State.FAILED, prepared[0].state)
         assertEquals(DualOutputSessionCoordinator.State.PREPARED, prepared[1].state)
 
+        // A failed prepare can still have allocated partial resources.
+        coordinator.stop()
+        assertEquals(1, portrait.stopCalls)
+        assertEquals(1, portrait.releaseCalls)
+
         val started = coordinator.start()
         assertEquals(0, portrait.startCalls)
         assertEquals(1, landscape.startCalls)
