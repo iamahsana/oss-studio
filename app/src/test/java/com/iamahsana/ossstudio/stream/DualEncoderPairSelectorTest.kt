@@ -46,6 +46,22 @@ class DualEncoderPairSelectorTest {
     }
 
     @Test
+    fun rejectsSoftwareOnlyPairForDualLive() {
+        val portrait = candidate("software.portrait", hardware = false)
+        val landscape = candidate("software.landscape", hardware = false, width = 1280, height = 720)
+
+        assertNull(DualEncoderPairSelector.select(listOf(portrait), listOf(landscape)))
+    }
+
+    @Test
+    fun rejectsMixedHardwareAndSoftwarePair() {
+        val portrait = candidate("hardware.portrait", hardware = true)
+        val landscape = candidate("software.landscape", hardware = false, width = 1280, height = 720)
+
+        assertNull(DualEncoderPairSelector.select(listOf(portrait), listOf(landscape)))
+    }
+
+    @Test
     fun rejectsMissingOrientationCandidates() {
         assertNull(DualEncoderPairSelector.select(emptyList(), listOf(candidate("codec.landscape"))))
         assertNull(DualEncoderPairSelector.select(listOf(candidate("codec.portrait")), emptyList()))
