@@ -166,7 +166,6 @@ fun SceneEditorScreen(
         val canonical = currentProject
         val activeId = canonical.activeSceneId ?: canonical.scenes.firstOrNull()?.id
         val originalScene = canonical.scenes.firstOrNull { it.id == activeId }
-        val editedScene = updated.scenes.firstOrNull { it.id == activeId }
         val persisted = if (
             originalScene != null && activeId != null &&
             originalScene.alternateLayout?.canvas?.orientation == editingOrientation
