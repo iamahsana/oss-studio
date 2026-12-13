@@ -70,6 +70,10 @@ class DualOutputSessionCoordinator(
         for (entry in entries) {
             val shouldPrepare = synchronized(this) { entry.state == State.NEW }
             if (!shouldPrepare) continue
+            // prepare() may allocate a codec/GL/network resource before it
+            // reports failure. Retain ownership before calling it so stop()
+            // can always attempt teardown of a partially prepared pipeline.
+            synchronized(this) { entry.resourcesAllocated = true }
             val result = runCatching { entry.pipeline.prepare() }
             val next = when {
                 result.isSuccess && result.getOrDefault(false) -> State.PREPARED
@@ -77,7 +81,6 @@ class DualOutputSessionCoordinator(
             }
             val detail = result.exceptionOrNull()?.message
                 ?: if (next == State.FAILED) "Output preparation failed" else null
-            synchronized(this) { entry.resourcesAllocated = next == State.PREPARED }
             update(entry, next, detail)
         }
         return snapshots()
