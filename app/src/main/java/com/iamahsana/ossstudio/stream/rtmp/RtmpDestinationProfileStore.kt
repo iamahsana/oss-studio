@@ -14,12 +14,15 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+enum class RtmpDestinationRole { GENERAL, PORTRAIT, LANDSCAPE }
+
 data class RtmpDestinationProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val serverUrl: String,
     val streamKey: String,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val role: RtmpDestinationRole = RtmpDestinationRole.GENERAL
 ) {
     init {
         require(name.isNotBlank() && name.length <= 60) { "Destination name must contain 1–60 characters" }
@@ -80,7 +83,9 @@ object RtmpDestinationProfileStore {
                         name = item.getString("name"),
                         serverUrl = item.getString("serverUrl"),
                         streamKey = item.getString("streamKey"),
-                        enabled = item.optBoolean("enabled", true)
+                        enabled = item.optBoolean("enabled", true),
+                        role = runCatching { RtmpDestinationRole.valueOf(item.optString("role", "GENERAL")) }
+                            .getOrDefault(RtmpDestinationRole.GENERAL)
                     )
                 )
             }
@@ -100,6 +105,7 @@ object RtmpDestinationProfileStore {
                     .put("serverUrl", profile.serverUrl.trim())
                     .put("streamKey", profile.streamKey)
                     .put("enabled", profile.enabled)
+                    .put("role", profile.role.name)
             )
         }
         val cipher = Cipher.getInstance(TRANSFORMATION)
