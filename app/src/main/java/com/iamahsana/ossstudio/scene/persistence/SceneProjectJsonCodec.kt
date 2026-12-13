@@ -5,33 +5,72 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * JSON persistence codec. Schemas v1 and v2 remain readable; writes use v3
- * to persist stable extension source identifiers without losing legacy projects.
+ * JSON persistence codec. Schemas v1-v3 remain readable; v4 persists LIVE
+ * orientation while retaining extension source identifiers and element transforms.
  */
+data class DecodedSceneProject(
+    val project: SceneProject,
+    val sourceSchemaVersion: Int,
+    val migrated: Boolean
+)
+
 object SceneProjectJsonCodec {
-    private const val CURRENT_SCHEMA_VERSION = 3
+    const val CURRENT_SCHEMA_VERSION = 4
     private const val MIN_SUPPORTED_SCHEMA_VERSION = 1
 
     fun encode(p: SceneProject): String = JSONObject().apply {
         put("schemaVersion", CURRENT_SCHEMA_VERSION); put("id",p.id); put("name",p.name)
         put("createdAt",p.createdAtEpochMillis); put("updatedAt",p.updatedAtEpochMillis)
         put("activeSceneId",p.activeSceneId ?: JSONObject.NULL); put("version",p.version)
+        put("liveOrientation", p.liveOrientation.name)
         put("scenes",JSONArray().apply { p.scenes.forEach { put(sceneToJson(it)) } })
         put("sources",JSONArray().apply { p.sources.forEach { put(sourceToJson(it)) } })
         put("assets",JSONArray().apply { p.assets.forEach { put(assetToJson(it)) } })
     }.toString()
 
-    fun decode(json: String): SceneProject {
-        val o=JSONObject(json)
+    fun decode(json: String): SceneProject = decodeWithMetadata(json).project
+
+    fun decodeWithMetadata(json: String): DecodedSceneProject {
+        val o = JSONObject(json)
         val schemaVersion = o.getInt("schemaVersion")
         require(schemaVersion in MIN_SUPPORTED_SCHEMA_VERSION..CURRENT_SCHEMA_VERSION) {
             "Unsupported project schema: $schemaVersion"
         }
-        val active=o.opt("activeSceneId").nullableString()
-        return SceneProject(o.getString("id"),o.getString("name"),o.getLong("createdAt"),o.getLong("updatedAt"),
-            active, o.getJSONArray("scenes").objects(::sceneFromJson),
-            o.getJSONArray("sources").objects(::sourceFromJson),
-            o.getJSONArray("assets").objects(::assetFromJson),o.getInt("version"))
+
+        val active = o.opt("activeSceneId").nullableString()
+        val scenes = o.getJSONArray("scenes").objects(::sceneFromJson)
+        val sources = o.getJSONArray("sources").objects(::sourceFromJson)
+        val assets = o.getJSONArray("assets").objects(::assetFromJson)
+        // Some schema-v2 documents already stored this field; preserve it.
+        val orientation = if (o.has("liveOrientation")) {
+            CanvasOrientation.valueOf(o.getString("liveOrientation"))
+        } else {
+            scenes.firstOrNull { it.id == active }?.canvas?.orientation
+                ?: scenes.firstOrNull()?.canvas?.orientation
+                ?: CanvasOrientation.PORTRAIT
+        }
+
+        val project = SceneProject(
+            id = o.getString("id"),
+            name = o.getString("name"),
+            createdAtEpochMillis = o.getLong("createdAt"),
+            updatedAtEpochMillis = o.getLong("updatedAt"),
+            activeSceneId = active,
+            scenes = scenes,
+            sources = sources,
+            assets = assets,
+            version = o.getInt("version"),
+            liveOrientation = orientation
+        )
+        return if (schemaVersion < CURRENT_SCHEMA_VERSION) {
+            DecodedSceneProject(
+                project = SceneProjectOrientationConverter.convert(project, orientation),
+                sourceSchemaVersion = schemaVersion,
+                migrated = true
+            )
+        } else {
+            DecodedSceneProject(project, schemaVersion, migrated = false)
+        }
     }
 
     private fun sceneToJson(s: Scene)=JSONObject().apply {
