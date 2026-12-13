@@ -18,10 +18,10 @@ class SceneProjectJsonCodecMigrationTest {
     @Test
     fun legacySchemaInfersActiveSceneOrientationAndNormalizesAllScenes() {
         val project = sampleProject()
-        val legacy = JSONObject(SceneProjectJsonCodec.encode(project))
-            .put("schemaVersion", 3)
-            .remove("liveOrientation")
-            .toString()
+        val legacyJson = JSONObject(SceneProjectJsonCodec.encode(project))
+        legacyJson.put("schemaVersion", 3)
+        legacyJson.remove("liveOrientation")
+        val legacy = legacyJson.toString()
 
         val decoded = SceneProjectJsonCodec.decodeWithMetadata(legacy)
 
@@ -60,9 +60,9 @@ class SceneProjectJsonCodecMigrationTest {
 
     @Test
     fun schemaV4RejectsMissingLiveOrientation() {
-        val invalid = JSONObject(SceneProjectJsonCodec.encode(sampleProject()))
-            .remove("liveOrientation")
-            .toString()
+        val invalidJson = JSONObject(SceneProjectJsonCodec.encode(sampleProject()))
+        invalidJson.remove("liveOrientation")
+        val invalid = invalidJson.toString()
 
         assertTrue(runCatching { SceneProjectJsonCodec.decode(invalid) }.isFailure)
     }
