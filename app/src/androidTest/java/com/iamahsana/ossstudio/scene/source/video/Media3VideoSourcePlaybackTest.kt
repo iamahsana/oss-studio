@@ -60,14 +60,14 @@ class Media3VideoSourcePlaybackTest {
                 firstFrame.await(15, TimeUnit.SECONDS)
             )
             playbackError.get()?.let { throw AssertionError("Media3 failed to decode the test clip", it) }
-            assertTrue("The video source should remain active after its first frame", source.isRunning)
+            assertTrue("The video source should remain active after its first frame", source.isRunning())
         } finally {
             source.stop()
             surfaceTexture.release()
             file.delete()
         }
 
-        assertFalse("Stopping the source must clear its running state", source.isRunning)
+        assertFalse("Stopping the source must clear its running state", source.isRunning())
         assertNull("Stopping the source must release the ExoPlayer instance", source.getPlayer())
     }
 }
