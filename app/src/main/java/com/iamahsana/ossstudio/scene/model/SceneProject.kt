@@ -47,7 +47,11 @@ data class SceneProject(
     val scenes: List<Scene> = emptyList(),
     val sources: List<SceneSource> = emptyList(),
     val assets: List<SceneAsset> = emptyList(),
-    val version: Int = CURRENT_VERSION
+    val version: Int = CURRENT_VERSION,
+    /** Persisted LIVE output orientation; schema v4 normalizes legacy scenes to this canvas. */
+    val liveOrientation: CanvasOrientation = scenes.firstOrNull { it.id == activeSceneId }?.canvas?.orientation
+        ?: scenes.firstOrNull()?.canvas?.orientation
+        ?: CanvasOrientation.PORTRAIT
 ) {
     init {
         require(id.isNotBlank())
