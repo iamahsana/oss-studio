@@ -3,6 +3,7 @@ package com.iamahsana.ossstudio.stream.rtmp
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -84,7 +85,7 @@ fun RtmpDestinationProfilesScreen(context: Context) {
                     var roleMenuExpanded by remember(profile.id) { mutableStateOf(false) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Rute DUAL LIVE", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        androidx.compose.material3.Box {
+                        Box {
                             OutlinedButton(onClick = { roleMenuExpanded = true }, enabled = storeError == null) {
                                 Text(
                                     when (profile.role) {
