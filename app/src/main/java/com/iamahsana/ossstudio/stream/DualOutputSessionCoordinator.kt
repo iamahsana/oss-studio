@@ -100,11 +100,16 @@ class DualOutputSessionCoordinator(
             notifyChanged(entry)
             try {
                 entry.pipeline.start { connected, detail ->
-                    update(
-                        entry,
-                        if (connected) State.RUNNING else State.FAILED,
-                        if (connected) null else detail ?: "Output connection failed"
-                    )
+                    val callbackIsCurrent = synchronized(this) {
+                        entry.state == State.STARTING
+                    }
+                    if (callbackIsCurrent) {
+                        update(
+                            entry,
+                            if (connected) State.RUNNING else State.FAILED,
+                            if (connected) null else detail ?: "Output connection failed"
+                        )
+                    }
                 }
             } catch (error: Exception) {
                 update(entry, State.FAILED, error.message ?: "Output start failed")
