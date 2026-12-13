@@ -1,6 +1,7 @@
 package com.iamahsana.ossstudio.stream
 
 import com.iamahsana.ossstudio.stream.rtmp.RtmpDestinationProfile
+import com.iamahsana.ossstudio.stream.rtmp.RtmpDestinationRole
 
 /**
  * Resolves explicit RTMP routes for the two independent DUAL LIVE encoders.
@@ -23,6 +24,23 @@ data class DualRtmpDestinationPlan(
     }
 
     companion object {
+        /**
+         * Resolve the two destinations explicitly assigned in the RTMP profile
+         * manager. GENERAL profiles are intentionally ignored for DUAL output.
+         */
+        fun resolveAssigned(profiles: List<RtmpDestinationProfile>): DualRtmpDestinationPlan {
+            val enabled = profiles.filter { it.enabled }
+            val portrait = enabled.filter { it.role == RtmpDestinationRole.PORTRAIT }
+            val landscape = enabled.filter { it.role == RtmpDestinationRole.LANDSCAPE }
+            require(portrait.size == 1) {
+                "Assign exactly one enabled RTMP destination to Portrait"
+            }
+            require(landscape.size == 1) {
+                "Assign exactly one enabled RTMP destination to Landscape"
+            }
+            return DualRtmpDestinationPlan(portrait.single(), landscape.single())
+        }
+
         /**
          * Resolve the exact profile IDs selected by the user in output settings.
          * Throws a descriptive IllegalArgumentException when a route is missing,
