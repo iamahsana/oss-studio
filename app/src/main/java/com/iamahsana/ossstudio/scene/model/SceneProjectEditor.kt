@@ -389,6 +389,36 @@ object SceneProjectEditor {
         )
     }
 
+    fun moveElementInLayout(
+        project: SceneProject,
+        sceneId: String,
+        elementId: String,
+        targetIndex: Int,
+        orientation: CanvasOrientation,
+        nowEpochMillis: Long
+    ): SceneProject {
+        val sceneIndex = project.scenes.indexOfFirst { it.id == sceneId }
+        require(sceneIndex >= 0) { "Scene does not exist" }
+        val scene = project.scenes[sceneIndex]
+        if (orientation == scene.canvas.orientation) {
+            return moveElement(project, sceneId, elementId, targetIndex, nowEpochMillis)
+        }
+        val layout = scene.layoutFor(orientation)
+            ?: throw IllegalArgumentException("Requested orientation layout does not exist")
+        val ordered = layout.elements.sortedBy { it.zIndex }.toMutableList()
+        val fromIndex = ordered.indexOfFirst { it.id == elementId }
+        require(fromIndex >= 0) { "Element does not exist" }
+        require(targetIndex in ordered.indices) { "Target layer index is out of bounds" }
+        val moved = ordered.removeAt(fromIndex)
+        ordered.add(targetIndex, moved)
+        val normalized = ordered.mapIndexed { index, element -> element.copy(zIndex = index) }
+        val updatedScene = scene.withLayout(layout.copy(elements = normalized))
+        return project.copy(
+            scenes = project.scenes.toMutableList().also { it[sceneIndex] = updatedScene },
+            updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
+        )
+    }
+
     fun updateTransform(
         project: SceneProject,
         sceneId: String,
