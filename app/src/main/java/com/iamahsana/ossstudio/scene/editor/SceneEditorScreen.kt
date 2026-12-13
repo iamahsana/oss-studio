@@ -96,6 +96,8 @@ import com.iamahsana.ossstudio.scene.model.distributeTransformsByRotatedBounds
 import com.iamahsana.ossstudio.scene.model.clampedToCanvas
 import com.iamahsana.ossstudio.scene.model.rotatedBounds
 import com.iamahsana.ossstudio.scene.model.SceneProject
+import com.iamahsana.ossstudio.scene.model.CanvasOrientation
+import com.iamahsana.ossstudio.scene.model.SceneLayoutVariant
 import com.iamahsana.ossstudio.scene.model.Scene
 import com.iamahsana.ossstudio.scene.model.CropRect
 import com.iamahsana.ossstudio.scene.model.SceneProjectEditor
@@ -138,6 +140,7 @@ fun SceneEditorScreen(
         }
     }
     var selectedElementId by remember(project.id) { mutableStateOf<String?>(null) }
+    var editingOrientation by remember(project.id) { mutableStateOf(project.liveOrientation) }
     val editorScrollState = rememberScrollState()
     var multiSelectMode by remember(project.id) { mutableStateOf(false) }
     var selectedElementIds by remember(project.id) { mutableStateOf<Set<String>>(emptySet()) }
@@ -153,11 +156,52 @@ fun SceneEditorScreen(
     val autosave = remember(repository) { SceneProjectAutosave(repository) }
     val latestProject = rememberUpdatedState(currentProject)
     fun applyProject(updated: SceneProject, historyGroup: String? = null) {
-        history.record(updated, historyGroup)
+        // The editor's existing commands operate on the primary layout. When the
+        // alternate layout is selected, transfer only fields changed by that command
+        // so unrelated geometry in the other orientation remains independent.
+        val canonical = currentProject
+        val activeId = canonical.activeSceneId ?: canonical.scenes.firstOrNull()?.id
+        val primaryBefore = canonical.scenes.firstOrNull { it.id == activeId }
+        val primaryAfter = updated.scenes.firstOrNull { it.id == activeId }
+        val alternate = primaryBefore?.alternateLayout
+        val persisted = if (
+            editingOrientation != primaryBefore?.canvas?.orientation &&
+            alternate != null && primaryAfter != null
+        ) {
+            val beforeById = primaryBefore.elements.associateBy { it.id }
+            val afterById = primaryAfter.elements.associateBy { it.id }
+            val nextElements = alternate.elements.map { variantElement ->
+                val before = beforeById[variantElement.id] ?: return@map variantElement
+                val after = afterById[variantElement.id] ?: return@map variantElement
+                variantElement.copy(
+                    transform = if (before.transform != after.transform) after.transform else variantElement.transform,
+                    crop = if (before.crop != after.crop) after.crop else variantElement.crop,
+                    opacity = if (before.opacity != after.opacity) after.opacity else variantElement.opacity,
+                    visible = if (before.visible != after.visible) after.visible else variantElement.visible,
+                    locked = if (before.locked != after.locked) after.locked else variantElement.locked,
+                    zIndex = if (before.zIndex != after.zIndex) after.zIndex else variantElement.zIndex,
+                    groupId = if (before.groupId != after.groupId) after.groupId else variantElement.groupId
+                )
+            }
+            val nextAlternate = alternate.copy(
+                backgroundArgb = if (primaryBefore.backgroundArgb != primaryAfter.backgroundArgb)
+                    primaryAfter.backgroundArgb else alternate.backgroundArgb,
+                elements = nextElements
+            )
+            canonical.copy(
+                sources = updated.sources,
+                assets = updated.assets,
+                scenes = canonical.scenes.map { item ->
+                    if (item.id == activeId) item.copy(alternateLayout = nextAlternate) else item
+                },
+                updatedAtEpochMillis = maxOf(canonical.updatedAtEpochMillis, updated.updatedAtEpochMillis)
+            )
+        } else updated
+        history.record(persisted, historyGroup)
         historyVersion++
-        currentProject = updated
-        onProjectChange(updated)
-        autosave.schedule(updated)
+        currentProject = persisted
+        onProjectChange(persisted)
+        autosave.schedule(persisted)
     }
     fun restoreHistory(updated: SceneProject?) {
         if (updated == null) return
@@ -231,8 +275,16 @@ fun SceneEditorScreen(
             }.onFailure { mediaStatus = it.message ?: "Tidak dapat memulai impor media" }
         }
     }
-    val scene = currentProject.scenes.firstOrNull { it.id == currentProject.activeSceneId }
+    val storedScene = currentProject.scenes.firstOrNull { it.id == currentProject.activeSceneId }
         ?: currentProject.scenes.firstOrNull()
+    val scene = storedScene?.let { stored ->
+        val layout = stored.layoutFor(editingOrientation)
+        if (layout == null) stored else stored.copy(
+            canvas = layout.canvas,
+            backgroundArgb = layout.backgroundArgb,
+            elements = layout.elements
+        )
+    }
     fun openCanvasSettings() {
         showCanvasSettings = true
     }
@@ -372,10 +424,44 @@ fun SceneEditorScreen(
                     selectedElementId = null
                 }) { Text("＋ Scene") }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { openCanvasSettings() }) {
-                    Text("Pengaturan canvas")
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Layout:")
+                OutlinedButton(
+                    enabled = editingOrientation != storedScene.canvas.orientation,
+                    onClick = {
+                        editingOrientation = storedScene.canvas.orientation
+                        selectedElementId = null
+                    }
+                ) { Text(if (storedScene.canvas.orientation == CanvasOrientation.PORTRAIT) "Portrait ✓" else "Portrait") }
+                OutlinedButton(
+                    enabled = editingOrientation != (storedScene.alternateLayout?.canvas?.orientation
+                        ?: if (storedScene.canvas.orientation == CanvasOrientation.PORTRAIT) CanvasOrientation.LANDSCAPE else CanvasOrientation.PORTRAIT),
+                    onClick = {
+                        val target = if (storedScene.canvas.orientation == CanvasOrientation.PORTRAIT)
+                            CanvasOrientation.LANDSCAPE else CanvasOrientation.PORTRAIT
+                        if (storedScene.alternateLayout == null) {
+                            runCatching {
+                                val created = SceneProjectEditor.createAlternateLayout(
+                                    currentProject, storedScene.id, System.currentTimeMillis()
+                                )
+                                applyProject(created)
+                                editingOrientation = target
+                                selectedElementId = null
+                            }.onFailure { mediaStatus = it.message ?: "Gagal membuat layout kedua" }
+                        } else {
+                            editingOrientation = target
+                            selectedElementId = null
+                        }
+                    }
+                ) {
+                    Text(if (storedScene.alternateLayout == null) "＋ Buat Landscape/Portrait" else
+                        if (storedScene.alternateLayout.canvas.orientation == CanvasOrientation.PORTRAIT) "Portrait" else "Landscape")
                 }
+                OutlinedButton(onClick = { openCanvasSettings() }) { Text("Pengaturan canvas") }
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
@@ -570,8 +656,8 @@ fun SceneEditorScreen(
                                             dragX = candidate.x
                                             dragY = candidate.y
                                             val latest = latestProject.value
-                                            val latestTransform = latest.scenes
-                                                .firstOrNull { it.id == scene.id }
+                                            val latestScene = latest.scenes.firstOrNull { it.id == scene.id }
+                                            val latestTransform = latestScene?.layoutFor(editingOrientation)
                                                 ?.elements?.firstOrNull { it.id == element.id }?.transform
                                                 ?: transform
                                             val updated = if (element.groupId != null) {
