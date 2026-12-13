@@ -55,6 +55,15 @@ class MediaProjectionGpuFanOut(
     private var eglConfig: android.opengl.EGLConfig? = null
     private var textureId = 0
     private var program = 0
+    private var positionAttribute = -1
+    private var texCoordAttribute = -1
+    private var textureMatrixUniform = -1
+    private var textureUniform = -1
+    private val quadBuffer = java.nio.ByteBuffer.allocateDirect(QUAD.size * 4)
+        .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer().apply {
+            put(QUAD)
+            position(0)
+        }
     private var consumers = linkedMapOf<String, Consumer>()
 
     val inputSurface: Surface
@@ -107,7 +116,12 @@ class MediaProjectionGpuFanOut(
         if (!::handler.isInitialized || stopped.get()) return
         handler.post {
             val consumer = consumers.remove(outputId) ?: return@post
-            runCatching { EGL14.eglDestroySurface(eglDisplay, consumer.eglSurface) }
+            runCatching {
+                EGL14.eglMakeCurrent(
+                    eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
+                )
+                EGL14.eglDestroySurface(eglDisplay, consumer.eglSurface)
+            }
             if (consumers.isEmpty()) {
                 listener.onCaptureFailed("All GPU fan-out output surfaces have been detached")
             }
@@ -181,6 +195,14 @@ class MediaProjectionGpuFanOut(
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         program = createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+        positionAttribute = GLES20.glGetAttribLocation(program, "aPosition")
+        texCoordAttribute = GLES20.glGetAttribLocation(program, "aTexCoord")
+        textureMatrixUniform = GLES20.glGetUniformLocation(program, "uTextureMatrix")
+        textureUniform = GLES20.glGetUniformLocation(program, "uTexture")
+        check(positionAttribute >= 0 && texCoordAttribute >= 0 &&
+            textureMatrixUniform >= 0 && textureUniform >= 0) {
+            "Unable to resolve GPU fan-out shader bindings"
+        }
         checkGl("external texture setup")
         return ids[0]
     }
@@ -222,27 +244,19 @@ class MediaProjectionGpuFanOut(
     private fun drawExternalTexture(transform: FloatArray, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width, height)
         GLES20.glUseProgram(program)
-        val position = GLES20.glGetAttribLocation(program, "aPosition")
-        val texCoord = GLES20.glGetAttribLocation(program, "aTexCoord")
-        val matrixLocation = GLES20.glGetUniformLocation(program, "uTextureMatrix")
-        val textureLocation = GLES20.glGetUniformLocation(program, "uTexture")
-        val vertices = java.nio.ByteBuffer.allocateDirect(QUAD.size * 4)
-            .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer().apply {
-                put(QUAD)
-                position(0)
-            }
-        GLES20.glEnableVertexAttribArray(position)
-        GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 16, vertices)
-        vertices.position(2)
-        GLES20.glEnableVertexAttribArray(texCoord)
-        GLES20.glVertexAttribPointer(texCoord, 2, GLES20.GL_FLOAT, false, 16, vertices)
-        GLES20.glUniformMatrix4fv(matrixLocation, 1, false, transform, 0)
+        GLES20.glEnableVertexAttribArray(positionAttribute)
+        quadBuffer.position(0)
+        GLES20.glVertexAttribPointer(positionAttribute, 2, GLES20.GL_FLOAT, false, 16, quadBuffer)
+        quadBuffer.position(2)
+        GLES20.glEnableVertexAttribArray(texCoordAttribute)
+        GLES20.glVertexAttribPointer(texCoordAttribute, 2, GLES20.GL_FLOAT, false, 16, quadBuffer)
+        GLES20.glUniformMatrix4fv(textureMatrixUniform, 1, false, transform, 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-        GLES20.glUniform1i(textureLocation, 0)
+        GLES20.glUniform1i(textureUniform, 0)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-        GLES20.glDisableVertexAttribArray(position)
-        GLES20.glDisableVertexAttribArray(texCoord)
+        GLES20.glDisableVertexAttribArray(positionAttribute)
+        GLES20.glDisableVertexAttribArray(texCoordAttribute)
         checkGl("frame draw")
     }
 
@@ -284,6 +298,13 @@ class MediaProjectionGpuFanOut(
     }
 
     private fun releaseOnWorker() {
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            runCatching {
+                EGL14.eglMakeCurrent(
+                    eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
+                )
+            }
+        }
         consumers.values.forEach { runCatching { EGL14.eglDestroySurface(eglDisplay, it.eglSurface) } }
         consumers.clear()
         producerSurface?.let { runCatching { it.release() } }
@@ -291,7 +312,6 @@ class MediaProjectionGpuFanOut(
         producerTexture?.let { runCatching { it.setOnFrameAvailableListener(null); it.release() } }
         producerTexture = null
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-            runCatching { EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT) }
             if (program != 0) runCatching { GLES20.glDeleteProgram(program) }
             if (textureId != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(textureId), 0) }
             if (eglContext != EGL14.EGL_NO_CONTEXT) runCatching { EGL14.eglDestroyContext(eglDisplay, eglContext) }
@@ -301,6 +321,10 @@ class MediaProjectionGpuFanOut(
         eglContext = EGL14.EGL_NO_CONTEXT
         program = 0
         textureId = 0
+        positionAttribute = -1
+        texCoordAttribute = -1
+        textureMatrixUniform = -1
+        textureUniform = -1
     }
 
     companion object {
