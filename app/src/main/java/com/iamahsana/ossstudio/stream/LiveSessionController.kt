@@ -58,6 +58,10 @@ class LiveSessionController(
     private var screenReady = false
     private var stopping = false
     private var cleanupIncomplete = false
+
+    /** True only after all asynchronous teardown stages from the prior session complete. */
+    val isCleanupComplete: Boolean
+        get() = !cleanupIncomplete && !stopping
     private val pendingStopCallbacks =
         mutableListOf<(LiveSessionLifecycleCoordinator.ShutdownResult) -> Unit>()
     private var sessionId: String? = null
