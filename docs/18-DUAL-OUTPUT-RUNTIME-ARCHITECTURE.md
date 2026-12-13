@@ -43,7 +43,8 @@ This adapter is a separate implementation task. A second `ShareScreenLayerContro
 ## Resource preflight
 
 Before either encoder is prepared, inspect:
-- availability of two compatible hardware video encoder instances for the requested dimensions, frame rate, and codec;
+- availability of compatible AVC encoder candidates for both requested dimensions and frame rate (a static Android capability probe now exists);
+- advertised maximum concurrent instances when both orientations would use the same codec implementation;
 - supported size/rate ranges and encoder capabilities for each requested orientation;
 - available memory and a conservative estimate of both GL/compositor pipelines;
 - thermal status and sustained-performance headroom;
@@ -60,6 +61,7 @@ Two RTMP outputs are two ingest streams. They do not by themselves make a viewer
 - `DualOrientationOutputPlan`: validates and resolves complete DUAL projects into two independent SINGLE-layout snapshots.
 - `DualOutputSessionCoordinator`: unit-testable lifecycle policy with per-output state and failure isolation.
 - `PcmLiveBlockFanout`: sends one mixed PCM block to independent encoder sinks and disables only a sink that rejects or throws.
-- Unit tests cover project resolution, output lifecycle isolation, and PCM fan-out failure isolation.
+- `AndroidDualEncoderCapabilityProbe`: enumerates AVC encoder capabilities for portrait and landscape sizes and selects a plausible pair using codec identity and advertised maximum instance count. This is static capability discovery only; it does not prove simultaneous sustained performance or inspect thermal, memory, GPU, or network headroom.
+- Unit tests cover project resolution, output lifecycle isolation, PCM fan-out failure isolation, and the pure dual-encoder pair-selection rules.
 
-These are foundations, not a claim that the Android runtime already starts two encoders or shares capture frames. The next Android integration task is the GPU capture fan-out spike, followed by dual RootEncoder construction and resource preflight.
+These are foundations, not a claim that the Android runtime already starts two encoders or shares capture frames. The next Android integration task remains the GPU capture fan-out spike. The static encoder probe must be supplemented with runtime resource checks and real-device sustained tests before DUAL LIVE can be enabled.
