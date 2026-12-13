@@ -1,7 +1,7 @@
 package com.iamahsana.ossstudio.stream.rtmp
 
 import android.content.Context
-import android.net.Uri
+import java.net.URI
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -36,10 +36,10 @@ data class RtmpDestinationProfile(
 
     companion object {
         private fun isValidServerUrl(value: String): Boolean {
-            val uri = runCatching { Uri.parse(value.trim()) }.getOrNull() ?: return false
+            val uri = runCatching { URI(value.trim()) }.getOrNull() ?: return false
             return (uri.scheme.equals("rtmp", true) || uri.scheme.equals("rtmps", true)) &&
-                !uri.host.isNullOrBlank() && uri.userInfo == null &&
-                uri.query == null && uri.fragment == null
+                !uri.host.isNullOrBlank() && uri.rawUserInfo == null &&
+                uri.rawQuery == null && uri.rawFragment == null
         }
     }
 }
