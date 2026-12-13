@@ -22,7 +22,13 @@ Each `RtmpStreamSession` owns a RootEncoder `RtmpStream`, a GL interface, and an
 
 RootEncoder 2.8.1 exposes a second encoder configuration through `prepareVideo(..., recordWidth, recordHeight, recordBitrate)`. However, its documented contract rejects a different record aspect ratio from the stream aspect ratio. That built-in stream-plus-record path therefore cannot directly satisfy simultaneous 9:16 and 16:9 outputs.
 
-RootEncoder's `addMultiPreviewSurface` / `addPreviewSurface` APIs are for preview surfaces, not a second encoded RTMP rendition. They must not be mistaken for dual encoder output.
+Source-level verification against the pinned `2.8.1` tag confirms the limitation:
+- `StreamBase` owns one stream `VideoEncoder`, one record `VideoEncoder`, and one `AudioEncoder`. The record encoder's output callback goes to `RecordController.recordVideo`; only the stream encoder callback goes to the protocol-specific `getVideoDataImp` implementation.
+- `RtmpStream` owns one `RtmpClient`. The stock class does not route the record encoder's output to a second RTMP client.
+- `GlStreamInterface` renders the stream encoder and record encoder surfaces from the same `MainRender` using the same orientation and stream viewport. It does not provide two independently composed scene graphs.
+- Multi-preview surfaces are rendered as preview outputs; they are not encoded RTMP renditions.
+
+Therefore, simply activating the built-in record encoder or adding preview surfaces is not a valid implementation of independent portrait and landscape LIVE outputs.
 
 A viable optimization to investigate is a small, pinned RootEncoder fork that:
 1. Uses one source/capture and one shared audio encoder/mixer.
