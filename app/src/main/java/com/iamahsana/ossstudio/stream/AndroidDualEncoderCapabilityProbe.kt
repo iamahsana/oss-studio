@@ -109,8 +109,8 @@ internal object DualEncoderPairSelector {
         portrait: List<AndroidDualEncoderCapabilityProbe.Candidate>,
         landscape: List<AndroidDualEncoderCapabilityProbe.Candidate>
     ): Pair<AndroidDualEncoderCapabilityProbe.Candidate, AndroidDualEncoderCapabilityProbe.Candidate>? {
-        for (p in portrait) {
-            for (l in landscape) {
+        for (p in portrait.filter { it.hardwareAccelerated }) {
+            for (l in landscape.filter { it.hardwareAccelerated }) {
                 val sameCodecCanRunTwice =
                     p.codecName == l.codecName && p.maxSupportedInstances >= 2
                 val distinctCodecs = p.codecName != l.codecName
