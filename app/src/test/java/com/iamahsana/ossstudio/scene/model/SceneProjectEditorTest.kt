@@ -784,4 +784,23 @@ class SceneProjectEditorTest {
             scene.alternateLayout!!.elements.sortedBy { it.zIndex }.map { it.id }
         )
     }
+
+    @Test
+    fun movingPrimaryLayerDoesNotChangeAlternateLayerOrder() {
+        val dualLayout = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val beforeAlternateOrder = dualLayout.scenes.single().alternateLayout!!.elements
+            .sortedBy { it.zIndex }.map { it.id }
+        val updated = SceneProjectEditor.moveElementInLayout(
+            dualLayout, "scene", "second", 0, CanvasOrientation.PORTRAIT, 30L
+        )
+        val scene = updated.scenes.single()
+        assertEquals(
+            beforeAlternateOrder,
+            scene.alternateLayout!!.elements.sortedBy { it.zIndex }.map { it.id }
+        )
+        assertEquals(
+            listOf("second", "first"),
+            scene.elements.sortedBy { it.zIndex }.map { it.id }
+        )
+    }
 }
