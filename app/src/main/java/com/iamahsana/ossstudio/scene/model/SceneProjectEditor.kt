@@ -6,6 +6,67 @@ package com.iamahsana.ossstudio.scene.model
  */
 object SceneProjectEditor {
     /**
+     * Returns an editor-safe project view with the requested layout promoted into
+     * the existing primary scene fields, so all legacy editor operations target it.
+     */
+    fun projectForOrientation(
+        project: SceneProject,
+        sceneId: String,
+        orientation: CanvasOrientation
+    ): SceneProject {
+        val scene = project.scenes.firstOrNull { it.id == sceneId }
+            ?: throw IllegalArgumentException("Scene does not exist")
+        val layout = scene.layoutFor(orientation)
+            ?: throw IllegalArgumentException("Requested orientation layout does not exist")
+        if (orientation == scene.canvas.orientation) return project
+        val originalPrimary = SceneLayoutVariant(
+            canvas = scene.canvas,
+            backgroundArgb = scene.backgroundArgb,
+            elements = scene.elements
+        )
+        val promoted = scene.copy(
+            canvas = layout.canvas,
+            backgroundArgb = layout.backgroundArgb,
+            elements = layout.elements,
+            alternateLayout = originalPrimary
+        )
+        return project.copy(scenes = project.scenes.map { if (it.id == sceneId) promoted else it })
+    }
+
+    /**
+     * Restores the canonical primary/alternate slots after editing a promoted view.
+     * Project metadata, source changes, and other scene edits are retained.
+     */
+    fun restoreOrientationEdit(
+        originalProject: SceneProject,
+        editedProject: SceneProject,
+        sceneId: String,
+        orientation: CanvasOrientation
+    ): SceneProject {
+        val originalScene = originalProject.scenes.firstOrNull { it.id == sceneId }
+            ?: throw IllegalArgumentException("Original scene does not exist")
+        if (orientation == originalScene.canvas.orientation) return editedProject
+        require(originalScene.alternateLayout?.canvas?.orientation == orientation) {
+            "Requested orientation layout does not exist in the original project"
+        }
+        val editedScene = editedProject.scenes.firstOrNull { it.id == sceneId }
+            ?: throw IllegalArgumentException("Edited scene does not exist")
+        val restoredPrimary = editedScene.alternateLayout
+            ?: throw IllegalArgumentException("Promoted project lost the original primary layout")
+        val restored = editedScene.copy(
+            canvas = restoredPrimary.canvas,
+            backgroundArgb = restoredPrimary.backgroundArgb,
+            elements = restoredPrimary.elements,
+            alternateLayout = SceneLayoutVariant(
+                canvas = editedScene.canvas,
+                backgroundArgb = editedScene.backgroundArgb,
+                elements = editedScene.elements
+            )
+        )
+        return editedProject.copy(scenes = editedProject.scenes.map { if (it.id == sceneId) restored else it })
+    }
+
+    /**
      * Creates the opposite-orientation layout once, using a uniform contain fit.
      * Existing element IDs, sources, visibility, crop, opacity and layer order are retained.
      */
