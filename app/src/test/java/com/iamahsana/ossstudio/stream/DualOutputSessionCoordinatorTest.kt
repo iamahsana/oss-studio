@@ -90,7 +90,11 @@ class DualOutputSessionCoordinatorTest {
         val coordinator = DualOutputSessionCoordinator(
             FakePipeline(),
             FakePipeline(),
-            DualOutputSessionCoordinator.Listener { snapshots += it }
+            object : DualOutputSessionCoordinator.Listener {
+                override fun onOutputChanged(snapshot: DualOutputSessionCoordinator.OutputSnapshot) {
+                    snapshots += snapshot
+                }
+            }
         )
 
         coordinator.prepare()
