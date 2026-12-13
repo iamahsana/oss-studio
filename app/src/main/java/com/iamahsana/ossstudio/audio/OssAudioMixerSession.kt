@@ -28,7 +28,8 @@ class OssAudioMixerSession(
     private val onFatalError: ((Throwable) -> Unit)? = null,
     initialChannelConfigs: Array<ChannelMixConfig> = arrayOf(ChannelMixConfig(), ChannelMixConfig()),
     initialLiveMasterGain: Float = 1f,
-    initialMonitorMasterGain: Float = 1f
+    initialMonitorMasterGain: Float = 1f,
+    additionalBufferAudioSources: List<BufferAudioSource> = emptyList()
 ) {
     enum class State { NEW, STARTING, RUNNING, STOPPING, STOPPED, FAILED }
 
@@ -44,7 +45,25 @@ class OssAudioMixerSession(
         context = context.applicationContext,
         listener = onCaptureStatus
     )
-    private val liveOutput = RootEncoderBufferAudioOutput(bufferAudioSource)
+    private val liveOutputs = (listOf(bufferAudioSource) + additionalBufferAudioSources)
+        .map(::RootEncoderBufferAudioOutput)
+    private val liveSink: PcmLiveBlockSink = if (liveOutputs.size == 1) {
+        liveOutputs.single()
+    } else {
+        PcmLiveBlockFanout(
+            sinks = liveOutputs.mapIndexed { index, output ->
+                (if (index == 0) "primary" else "additional-$index") to output
+            }.toMap(),
+            onSinkFailed = { sinkId, detail ->
+                log(
+                    OssLogLevel.WARN,
+                    "live_audio_output_failed",
+                    "LIVE audio output $sinkId was isolated: $detail",
+                    "AUDIO_LIVE_OUTPUT_ISOLATED"
+                )
+            }
+        )
+    }
     private val monitorOutput = AndroidAudioTrackMonitorOutput()
     private val engine = PcmMixerEngine(
         sourceQueues = arrayOf(capture.microphoneQueue, capture.internalAudioQueue),
@@ -54,7 +73,7 @@ class OssAudioMixerSession(
     )
     private val worker = PcmMixerWorker(
         engine = engine,
-        liveSink = liveOutput,
+        liveSink = liveSink,
         monitorSink = monitorOutput,
         clock = AndroidPcmMixerClock,
         sampleRateHz = RootEncoderAudioCaptureSession.SAMPLE_RATE_HZ,
@@ -127,7 +146,7 @@ class OssAudioMixerSession(
         if (stopRequested.get()) return false
         state = State.STARTING
 
-        if (!liveOutput.activateAfterEncoderPrepare()) {
+        if (!activateLiveOutputs()) {
             state = State.FAILED
             log(
                 OssLogLevel.ERROR,
@@ -141,7 +160,7 @@ class OssAudioMixerSession(
         return try {
             val sources = capture.start(projection)
             if (!sources.hasAnySource) {
-                liveOutput.deactivate()
+                deactivateLiveOutputs()
                 val cleanup = capture.stop()
                 if (cleanup.microphone.state != RootEncoderAudioCaptureSession.SourceState.STOPPED ||
                     cleanup.internalAudio.state != RootEncoderAudioCaptureSession.SourceState.STOPPED
@@ -312,6 +331,31 @@ class OssAudioMixerSession(
         }
     }
 
+    /**
+     * Activate each encoder's exact BufferAudioSource after its own
+     * prepareAudio() call. DUAL LIVE may continue with one healthy output;
+     * the fanout isolates any sibling that was not prepared or later fails.
+     */
+    private fun activateLiveOutputs(): Boolean {
+        val active = liveOutputs.mapIndexed { index, output ->
+            val ready = output.activateAfterEncoderPrepare()
+            if (!ready) {
+                val outputId = if (index == 0) "primary" else "additional-$index"
+                log(
+                    OssLogLevel.WARN,
+                    "live_audio_output_not_prepared",
+                    "LIVE audio output $outputId is not prepared",
+                    "AUDIO_LIVE_OUTPUT_NOT_PREPARED"
+                )
+            }
+            ready
+        }
+        return active.any { it }
+    }
+
+    private fun deactivateLiveOutputs() {
+        liveOutputs.forEach { it.deactivate() }
+    }
     private fun log(
         level: OssLogLevel,
         event: String,
