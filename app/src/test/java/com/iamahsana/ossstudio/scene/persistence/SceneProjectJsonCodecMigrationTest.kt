@@ -109,6 +109,13 @@ class SceneProjectJsonCodecMigrationTest {
     }
 
     @Test
+    fun singleLayoutSceneDoesNotPretendToHaveAnAlternateOrientation() {
+        val scene = sampleProject().scenes.single()
+        assertEquals(null, scene.layoutFor(CanvasOrientation.LANDSCAPE))
+        assertEquals(CanvasOrientation.PORTRAIT, scene.layoutFor(CanvasOrientation.PORTRAIT)?.canvas?.orientation)
+    }
+
+    @Test
     fun dualProjectCannotBeCreatedWithoutAlternateLayoutForEveryScene() {
         val project = sampleProject()
         val invalid = runCatching { project.copy(layoutMode = SceneLayoutMode.DUAL) }
