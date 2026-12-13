@@ -38,7 +38,9 @@ class MediaProjectionGpuFanOut(
     private data class Consumer(
         val id: String,
         val surface: Surface,
-        var eglSurface: android.opengl.EGLSurface
+        var eglSurface: android.opengl.EGLSurface,
+        val width: Int,
+        val height: Int
     )
 
     private val stopped = AtomicBoolean(false)
@@ -68,6 +70,15 @@ class MediaProjectionGpuFanOut(
         handler.post {
             try {
                 initializeEgl()
+                outputSurfaces.forEach { (id, surface) ->
+                    runCatching { createConsumer(id, surface) }
+                        .onFailure { notifyOutputFailure(id, it.message ?: "Unable to attach output surface") }
+                }
+                if (consumers.isEmpty()) error("No output surface could be attached")
+                val firstConsumer = consumers.values.first()
+                check(EGL14.eglMakeCurrent(
+                    eglDisplay, firstConsumer.eglSurface, firstConsumer.eglSurface, eglContext
+                )) { "Unable to activate the EGL context for texture initialization" }
                 val texture = createExternalTexture()
                 textureId = texture
                 val surfaceTexture = SurfaceTexture(texture).apply {
@@ -79,11 +90,6 @@ class MediaProjectionGpuFanOut(
                 producerTexture = surfaceTexture
                 val input = Surface(surfaceTexture)
                 producerSurface = input
-                outputSurfaces.forEach { (id, surface) ->
-                    runCatching { createConsumer(id, surface) }
-                        .onFailure { notifyOutputFailure(id, it.message ?: "Unable to attach output surface") }
-                }
-                if (consumers.isEmpty()) error("No output surface could be attached")
                 listener.onReady(input)
             } catch (error: Exception) {
                 listener.onCaptureFailed(error.message ?: "GPU fan-out initialization failed")
@@ -130,6 +136,7 @@ class MediaProjectionGpuFanOut(
             EGL14.EGL_BLUE_SIZE, 8,
             EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
             EGL14.EGL_NONE
         )
         val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
@@ -151,7 +158,14 @@ class MediaProjectionGpuFanOut(
             intArrayOf(EGL14.EGL_NONE), 0
         )
         check(window != EGL14.EGL_NO_SURFACE) { "EGL rejected output surface $id" }
-        consumers[id] = Consumer(id, surface, window)
+        val width = IntArray(1)
+        val height = IntArray(1)
+        check(EGL14.eglQuerySurface(eglDisplay, window, EGL14.EGL_WIDTH, width, 0) &&
+            EGL14.eglQuerySurface(eglDisplay, window, EGL14.EGL_HEIGHT, height, 0) &&
+            width[0] > 0 && height[0] > 0) {
+            "Unable to query output surface dimensions for $id"
+        }
+        consumers[id] = Consumer(id, surface, window, width[0], height[0])
     }
 
     private fun createExternalTexture(): Int {
@@ -181,8 +195,10 @@ class MediaProjectionGpuFanOut(
                     check(EGL14.eglMakeCurrent(
                         eglDisplay, consumer.eglSurface, consumer.eglSurface, eglContext
                     )) { "Unable to activate EGL output $id" }
-                    drawExternalTexture(transform)
-                    EGLExt.eglPresentationTimeANDROID(eglDisplay, consumer.eglSurface, timestamp)
+                    drawExternalTexture(transform, consumer.width, consumer.height)
+                    check(EGLExt.eglPresentationTimeANDROID(eglDisplay, consumer.eglSurface, timestamp)) {
+                        "Unable to set presentation timestamp for output $id"
+                    }
                     check(EGL14.eglSwapBuffers(eglDisplay, consumer.eglSurface)) {
                         "Unable to submit frame to output $id"
                     }
@@ -200,8 +216,8 @@ class MediaProjectionGpuFanOut(
         }
     }
 
-    private fun drawExternalTexture(transform: FloatArray) {
-        GLES20.glViewport(0, 0, OUTPUT_WIDTH, OUTPUT_HEIGHT)
+    private fun drawExternalTexture(transform: FloatArray, width: Int, height: Int) {
+        GLES20.glViewport(0, 0, width, height)
         GLES20.glUseProgram(program)
         val position = GLES20.glGetAttribLocation(program, "aPosition")
         val texCoord = GLES20.glGetAttribLocation(program, "aTexCoord")
@@ -287,8 +303,6 @@ class MediaProjectionGpuFanOut(
     companion object {
         private const val INPUT_WIDTH = 1280
         private const val INPUT_HEIGHT = 720
-        private const val OUTPUT_WIDTH = 1280
-        private const val OUTPUT_HEIGHT = 720
         private val QUAD = floatArrayOf(
             -1f, -1f, 0f, 0f,
             1f, -1f, 1f, 0f,
