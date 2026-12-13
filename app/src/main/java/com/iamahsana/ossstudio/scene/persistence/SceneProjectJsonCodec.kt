@@ -41,13 +41,16 @@ object SceneProjectJsonCodec {
         val scenes = o.getJSONArray("scenes").objects(::sceneFromJson)
         val sources = o.getJSONArray("sources").objects(::sourceFromJson)
         val assets = o.getJSONArray("assets").objects(::assetFromJson)
-        // Some schema-v2 documents already stored this field; preserve it.
-        val orientation = if (o.has("liveOrientation")) {
-            CanvasOrientation.valueOf(o.getString("liveOrientation"))
-        } else {
-            scenes.firstOrNull { it.id == active }?.canvas?.orientation
-                ?: scenes.firstOrNull()?.canvas?.orientation
-                ?: CanvasOrientation.PORTRAIT
+        // Legacy documents may already contain this field; schema v4 requires it.
+        val orientation = when {
+            schemaVersion >= CURRENT_SCHEMA_VERSION ->
+                CanvasOrientation.valueOf(o.getString("liveOrientation"))
+            o.has("liveOrientation") ->
+                CanvasOrientation.valueOf(o.getString("liveOrientation"))
+            else ->
+                scenes.firstOrNull { it.id == active }?.canvas?.orientation
+                    ?: scenes.firstOrNull()?.canvas?.orientation
+                    ?: CanvasOrientation.PORTRAIT
         }
 
         val project = SceneProject(
