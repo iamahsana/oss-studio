@@ -108,8 +108,11 @@ data class SceneProject(
             "Every source asset reference must resolve within this project"
         }
         val sourceIds = sources.mapTo(mutableSetOf()) { it.id }
-        require(scenes.all { scene -> scene.elements.all { it.sourceId in sourceIds } }) {
-            "Every scene element must reference a source in this project"
+        require(scenes.all { scene ->
+            scene.elements.all { it.sourceId in sourceIds } &&
+                scene.alternateLayout?.elements?.all { it.sourceId in sourceIds } != false
+        }) {
+            "Every scene layout element must reference a source in this project"
         }
         require(activeSceneId == null || scenes.any { it.id == activeSceneId }) {
             "Active scene must belong to this project"
@@ -143,6 +146,18 @@ data class Scene(
         }
         require(elements.map { it.zIndex }.distinct().size == elements.size) {
             "Element z-index values must be unique within a scene"
+        }
+        alternateLayout?.let { alternate ->
+            require(alternate.canvas.orientation != canvas.orientation) {
+                "Alternate layout must use the opposite canvas orientation"
+            }
+            require(elements.map { it.id }.toSet() == alternate.elements.map { it.id }.toSet()) {
+                "Both layout variants must preserve the same logical element IDs"
+            }
+            val primarySources = elements.associate { it.id to it.sourceId }
+            require(alternate.elements.all { primarySources[it.id] == it.sourceId }) {
+                "Layout variants must preserve each logical element's source"
+            }
         }
     }
 }
