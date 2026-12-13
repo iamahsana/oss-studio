@@ -46,15 +46,27 @@ class DualOutputSessionCoordinatorTest {
         assertEquals(DualOutputSessionCoordinator.State.FAILED, prepared[0].state)
         assertEquals(DualOutputSessionCoordinator.State.PREPARED, prepared[1].state)
 
-        // A failed prepare can still have allocated partial resources.
-        coordinator.stop()
-        assertEquals(1, portrait.stopCalls)
-        assertEquals(1, portrait.releaseCalls)
-
         val started = coordinator.start()
         assertEquals(0, portrait.startCalls)
         assertEquals(1, landscape.startCalls)
         assertEquals(DualOutputSessionCoordinator.State.RUNNING, started[1].state)
+    }
+
+
+    @Test
+    fun preparationFailureStillGetsCleanupForPartiallyAllocatedResources() {
+        val portrait = FakePipeline(prepareResult = false)
+        val landscape = FakePipeline()
+        val coordinator = DualOutputSessionCoordinator(portrait, landscape)
+
+        coordinator.prepare()
+        val stopped = coordinator.stop()
+
+        assertEquals(DualOutputSessionCoordinator.State.STOPPED, stopped[0].state)
+        assertEquals(1, portrait.stopCalls)
+        assertEquals(1, portrait.releaseCalls)
+        assertEquals(1, landscape.stopCalls)
+        assertEquals(1, landscape.releaseCalls)
     }
 
     @Test
