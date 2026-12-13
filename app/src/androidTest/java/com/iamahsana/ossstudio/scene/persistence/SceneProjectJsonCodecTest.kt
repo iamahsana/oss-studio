@@ -113,10 +113,10 @@ class SceneProjectJsonCodecTest {
             activeSceneId = "main",
             scenes = listOf(Scene(id = "main", projectId = "legacy-db-project", name = "Main"))
         )
-        val legacy = JSONObject(SceneProjectJsonCodec.encode(project))
-            .put("schemaVersion", 3)
-            .remove("liveOrientation")
-            .toString()
+        val legacyJson = JSONObject(SceneProjectJsonCodec.encode(project))
+        legacyJson.put("schemaVersion", 3)
+        legacyJson.remove("liveOrientation")
+        val legacy = legacyJson.toString()
         try {
             val values = ContentValues().apply {
                 put("id", project.id)
