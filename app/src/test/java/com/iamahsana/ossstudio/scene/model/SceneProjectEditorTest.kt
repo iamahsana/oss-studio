@@ -677,4 +677,54 @@ class SceneProjectEditorTest {
         assertTrue(ordered.all { it.top >= 0f && it.bottom <= 1920f })
     }
 
+
+    @Test
+    fun createAlternateLayoutFitsUniformlyAndPreservesLogicalElementIdentity() {
+        val original = project()
+        val updated = SceneProjectEditor.createAlternateLayout(original, "scene", 20L)
+        val scene = updated.scenes.single()
+        val alternate = scene.alternateLayout!!
+
+        assertEquals(CanvasSize.DEFAULT_LANDSCAPE, alternate.canvas)
+        assertEquals(scene.elements.map { it.id }, alternate.elements.map { it.id })
+        assertEquals(scene.elements.map { it.sourceId }, alternate.elements.map { it.sourceId })
+        assertEquals(656.25f, alternate.elements.first().transform.x, 0.001f)
+        assertEquals(112.5f, alternate.elements.first().transform.width, 0.001f)
+        assertEquals(0, original.scenes.single().alternateLayout?.elements?.size ?: 0)
+    }
+
+    @Test
+    fun updateLayoutChangesOnlyRequestedOrientation() {
+        val withAlternate = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val beforePrimary = withAlternate.scenes.single().elements
+        val updated = SceneProjectEditor.updateLayout(
+            withAlternate, "scene", CanvasOrientation.LANDSCAPE, 30L
+        ) { layout ->
+            layout.copy(backgroundArgb = 0xFF123456)
+        }
+        val scene = updated.scenes.single()
+
+        assertEquals(beforePrimary, scene.elements)
+        assertEquals(0xFF123456, scene.alternateLayout!!.backgroundArgb)
+    }
+
+    @Test
+    fun updateLayoutRejectsMissingOrientationInsteadOfFallingBack() {
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            SceneProjectEditor.updateLayout(
+                project(), "scene", CanvasOrientation.LANDSCAPE, 20L
+            ) { it }
+        }
+        assertTrue(error.message!!.contains("does not exist"))
+    }
+
+    @Test
+    fun dualModeRequiresEverySceneToHaveAlternateLayout() {
+        assertThrows(IllegalArgumentException::class.java) {
+            SceneProjectEditor.setLayoutMode(project(), SceneLayoutMode.DUAL, 20L)
+        }
+        val withAlternate = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val dual = SceneProjectEditor.setLayoutMode(withAlternate, SceneLayoutMode.DUAL, 30L)
+        assertEquals(SceneLayoutMode.DUAL, dual.layoutMode)
+    }
 }
