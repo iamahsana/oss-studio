@@ -109,6 +109,13 @@ class SceneProjectJsonCodecMigrationTest {
     }
 
     @Test
+    fun dualProjectCannotBeCreatedWithoutAlternateLayoutForEveryScene() {
+        val project = sampleProject()
+        val invalid = runCatching { project.copy(layoutMode = SceneLayoutMode.DUAL) }
+        assertTrue(invalid.isFailure)
+    }
+
+    @Test
     fun schemaV4RejectsMissingLiveOrientation() {
         val invalidJson = JSONObject(SceneProjectJsonCodec.encode(sampleProject()))
         invalidJson.remove("liveOrientation")
