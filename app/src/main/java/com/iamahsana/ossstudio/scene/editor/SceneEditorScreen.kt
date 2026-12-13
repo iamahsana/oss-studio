@@ -438,7 +438,8 @@ fun SceneEditorScreen(
                         selectedElementId = null
                     }
                 ) { Text(
-                    if (editingOrientation == CanvasOrientation.PORTRAIT) "Portrait ✓" else "Portrait"
+                    storedScene.canvas.orientation.name.lowercase().replaceFirstChar { it.uppercase() } +
+                        if (editingOrientation == storedScene.canvas.orientation) " ✓" else ""
                 ) }
                 OutlinedButton(
                     enabled = editingOrientation != (storedScene.alternateLayout?.canvas?.orientation
