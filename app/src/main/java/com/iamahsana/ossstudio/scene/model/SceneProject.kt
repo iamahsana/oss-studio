@@ -9,22 +9,8 @@ enum class SceneLayoutMode { SINGLE, DUAL }
 data class SceneLayoutVariant(
     val canvas: CanvasSize,
     val backgroundArgb: Long = 0xFF000000,
-    val elements: List<SceneElement> = emptyList(),
-    /** Independent opposite-orientation layout; null keeps legacy single-layout scenes unchanged. */
-    val alternateLayout: SceneLayoutVariant? = null
+    val elements: List<SceneElement> = emptyList()
 ) {
-    fun layoutFor(orientation: CanvasOrientation): SceneLayoutVariant? = when {
-        canvas.orientation == orientation -> SceneLayoutVariant(canvas, backgroundArgb, elements)
-        alternateLayout?.canvas?.orientation == orientation -> alternateLayout
-        else -> null
-    }
-
-    fun withLayout(variant: SceneLayoutVariant): Scene = if (variant.canvas.orientation == canvas.orientation) {
-        copy(canvas = variant.canvas, backgroundArgb = variant.backgroundArgb, elements = variant.elements)
-    } else {
-        require(variant.canvas.orientation != canvas.orientation)
-        copy(alternateLayout = variant)
-    }
     init {
         require(elements.map { it.id }.distinct().size == elements.size) {
             "Element IDs must be unique within a layout variant"
@@ -135,8 +121,23 @@ data class Scene(
     val name: String,
     val canvas: CanvasSize = CanvasSize.DEFAULT_PORTRAIT,
     val backgroundArgb: Long = 0xFF000000,
-    val elements: List<SceneElement> = emptyList()
+    val elements: List<SceneElement> = emptyList(),
+    /** Independent opposite-orientation layout; null keeps legacy single-layout scenes unchanged. */
+    val alternateLayout: SceneLayoutVariant? = null
 ) {
+    fun layoutFor(orientation: CanvasOrientation): SceneLayoutVariant? = when {
+        canvas.orientation == orientation -> SceneLayoutVariant(canvas, backgroundArgb, elements)
+        alternateLayout?.canvas?.orientation == orientation -> alternateLayout
+        else -> null
+    }
+
+    fun withLayout(variant: SceneLayoutVariant): Scene = if (variant.canvas.orientation == canvas.orientation) {
+        copy(canvas = variant.canvas, backgroundArgb = variant.backgroundArgb, elements = variant.elements)
+    } else {
+        require(variant.canvas.orientation != canvas.orientation)
+        copy(alternateLayout = variant)
+    }
+
     init {
         require(id.isNotBlank())
         require(projectId.isNotBlank())
