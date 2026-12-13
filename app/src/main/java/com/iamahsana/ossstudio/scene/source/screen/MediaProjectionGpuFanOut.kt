@@ -111,6 +111,19 @@ class MediaProjectionGpuFanOut(
         }
     }
 
+    /**
+     * Resize the single producer buffer. Call alongside VirtualDisplay.resize().
+     * The operation is serialized with frame delivery on the EGL worker.
+     */
+    fun resizeInput(width: Int, height: Int) {
+        require(width > 0 && height > 0) { "Capture dimensions must be positive" }
+        if (!::handler.isInitialized || stopped.get()) return
+        handler.post {
+            if (stopped.get()) return@post
+            producerTexture?.setDefaultBufferSize(width, height)
+        }
+    }
+
     /** Detach one output without stopping the sibling output. */
     fun detachOutput(outputId: String) {
         if (!::handler.isInitialized || stopped.get()) return
