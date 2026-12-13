@@ -183,7 +183,7 @@ fun SceneEditorScreen(
                     opacity = if (before.opacity != after.opacity) after.opacity else variantElement.opacity,
                     visible = if (before.visible != after.visible) after.visible else variantElement.visible,
                     locked = if (before.locked != after.locked) after.locked else variantElement.locked,
-                    zIndex = if (before.zIndex != after.zIndex) after.zIndex else variantElement.zIndex,
+                    zIndex = primaryAfter.alternateLayout?.elements?.firstOrNull { it.id == variantElement.id }?.zIndex ?: variantElement.zIndex,
                     groupId = if (before.groupId != after.groupId) after.groupId else variantElement.groupId
                 )
             }
