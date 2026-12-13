@@ -5,6 +5,89 @@ package com.iamahsana.ossstudio.scene.model
  * Every operation returns a new validated project and advances its update timestamp.
  */
 object SceneProjectEditor {
+    /**
+     * Creates the opposite-orientation layout once, using a uniform contain fit.
+     * Existing element IDs, sources, visibility, crop, opacity and layer order are retained.
+     */
+    fun createAlternateLayout(
+        project: SceneProject,
+        sceneId: String,
+        nowEpochMillis: Long
+    ): SceneProject {
+        val sceneIndex = project.scenes.indexOfFirst { it.id == sceneId }
+        require(sceneIndex >= 0) { "Scene does not exist" }
+        val scene = project.scenes[sceneIndex]
+        require(scene.alternateLayout == null) { "Alternate layout already exists" }
+        val targetCanvas = when (scene.canvas.orientation) {
+            CanvasOrientation.PORTRAIT -> CanvasSize.DEFAULT_LANDSCAPE
+            CanvasOrientation.LANDSCAPE -> CanvasSize.DEFAULT_PORTRAIT
+        }
+        val scale = minOf(
+            targetCanvas.width.toFloat() / scene.canvas.width,
+            targetCanvas.height.toFloat() / scene.canvas.height
+        )
+        val offsetX = (targetCanvas.width - scene.canvas.width * scale) / 2f
+        val offsetY = (targetCanvas.height - scene.canvas.height * scale) / 2f
+        val fittedElements = scene.elements.map { element ->
+            val transform = element.transform
+            element.copy(transform = transform.copy(
+                x = transform.x * scale + offsetX,
+                y = transform.y * scale + offsetY,
+                width = transform.width * scale,
+                height = transform.height * scale
+            ))
+        }
+        val alternate = SceneLayoutVariant(
+            canvas = targetCanvas,
+            backgroundArgb = scene.backgroundArgb,
+            elements = fittedElements
+        )
+        val updatedScene = scene.copy(alternateLayout = alternate)
+        return project.copy(
+            scenes = project.scenes.toMutableList().also { it[sceneIndex] = updatedScene },
+            updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
+        )
+    }
+
+    /** Applies an edit only to the requested orientation; missing variants are never guessed. */
+    fun updateLayout(
+        project: SceneProject,
+        sceneId: String,
+        orientation: CanvasOrientation,
+        nowEpochMillis: Long,
+        transform: (SceneLayoutVariant) -> SceneLayoutVariant
+    ): SceneProject {
+        val sceneIndex = project.scenes.indexOfFirst { it.id == sceneId }
+        require(sceneIndex >= 0) { "Scene does not exist" }
+        val scene = project.scenes[sceneIndex]
+        val current = scene.layoutFor(orientation)
+            ?: throw IllegalArgumentException("Requested orientation layout does not exist")
+        val updated = transform(current)
+        require(updated.canvas.orientation == orientation) {
+            "Layout edits cannot change the selected orientation"
+        }
+        val updatedScene = scene.withLayout(updated)
+        return project.copy(
+            scenes = project.scenes.toMutableList().also { it[sceneIndex] = updatedScene },
+            updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
+        )
+    }
+
+    fun setLayoutMode(
+        project: SceneProject,
+        mode: SceneLayoutMode,
+        nowEpochMillis: Long
+    ): SceneProject {
+        if (mode == SceneLayoutMode.DUAL) {
+            require(project.scenes.isNotEmpty() && project.scenes.all { it.alternateLayout != null }) {
+                "Create the alternate layout for every scene before enabling dual output"
+            }
+        }
+        return project.copy(
+            layoutMode = mode,
+            updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
+        )
+    }
     fun addScene(project: SceneProject, scene: Scene, nowEpochMillis: Long): SceneProject {
         require(scene.projectId == project.id) { "Scene belongs to another project" }
         require(project.scenes.none { it.id == scene.id }) { "Scene ID already exists" }
