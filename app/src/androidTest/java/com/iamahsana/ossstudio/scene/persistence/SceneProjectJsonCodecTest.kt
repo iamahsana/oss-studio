@@ -44,7 +44,7 @@ class SceneProjectJsonCodecTest {
         assertEquals(false, transform.flipVertical)
     }
 
-    @Test fun readsLegacySchemaV1AndWritesCurrentSchemaV4() {
+    @Test fun readsLegacySchemaV1AndWritesCurrentSchemaV5() {
         val project=SceneProject(id="legacy",name="Legacy",createdAtEpochMillis=1,updatedAtEpochMillis=2)
         val legacy=JSONObject(SceneProjectJsonCodec.encode(project))
             .put("schemaVersion",1)
@@ -55,7 +55,7 @@ class SceneProjectJsonCodecTest {
 
         assertEquals(project.id,decoded.id)
         assertEquals(project.name,decoded.name)
-        assertEquals(4,rewritten.getInt("schemaVersion"))
+        assertEquals(5,rewritten.getInt("schemaVersion"))
     }
 
     @Test
@@ -79,7 +79,7 @@ class SceneProjectJsonCodecTest {
         val encoded = JSONObject(SceneProjectJsonCodec.encode(project))
         val decoded = SceneProjectJsonCodec.decode(encoded.toString())
 
-        assertEquals(4, encoded.getInt("schemaVersion"))
+        assertEquals(5, encoded.getInt("schemaVersion"))
         assertEquals(project, decoded)
         assertEquals(source.extensionId, decoded.sources.single().extensionId)
         assertEquals(source.typeId, decoded.sources.single().typeId)
@@ -112,10 +112,10 @@ class SceneProjectJsonCodecTest {
             activeSceneId = "main",
             scenes = listOf(Scene(id = "main", projectId = "legacy-db-project", name = "Main"))
         )
-        val legacy = JSONObject(SceneProjectJsonCodec.encode(project))
-            .put("schemaVersion", 3)
-            .remove("liveOrientation")
-            .toString()
+        val legacyJson = JSONObject(SceneProjectJsonCodec.encode(project))
+        legacyJson.put("schemaVersion", 3)
+        legacyJson.remove("liveOrientation")
+        val legacy = legacyJson.toString()
         try {
             val values = ContentValues().apply {
                 put("id", project.id)
@@ -142,7 +142,7 @@ class SceneProjectJsonCodecTest {
                 assertTrue(cursor.moveToFirst())
                 JSONObject(cursor.getString(0)).getInt("schemaVersion")
             }
-            assertEquals(4, storedSchema)
+            assertEquals(5, storedSchema)
         } finally {
             database.close()
             context.deleteDatabase(databaseName)
