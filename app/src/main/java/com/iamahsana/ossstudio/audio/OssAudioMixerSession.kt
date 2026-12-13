@@ -183,7 +183,7 @@ class OssAudioMixerSession(
             }
 
             if (stopRequested.get()) {
-                liveOutput.deactivate()
+                deactivateLiveOutputs()
                 capture.stop()
                 state = State.FAILED
                 return false
@@ -213,7 +213,7 @@ class OssAudioMixerSession(
             // submit PCM. Retain the complete downstream graph on timeout so
             // stopAsync() can safely retry cleanup later.
             if (mixerStopped) {
-                liveOutput.deactivate()
+                deactivateLiveOutputs()
                 capture.stop()
                 monitorOutput.requestStop()
                 monitorOutput.awaitStopped(MONITOR_STOP_TIMEOUT_MS)
@@ -281,7 +281,7 @@ class OssAudioMixerSession(
             try {
                 mixerStopped = worker.awaitStopped(MIXER_STOP_TIMEOUT_MS)
                 if (mixerStopped) {
-                    liveOutput.deactivate()
+                    deactivateLiveOutputs()
                     val captureState = capture.stop()
                     captureStopped =
                         captureState.microphone.state == RootEncoderAudioCaptureSession.SourceState.STOPPED &&
