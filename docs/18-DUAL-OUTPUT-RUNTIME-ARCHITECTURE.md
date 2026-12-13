@@ -18,6 +18,21 @@ Each `RtmpStreamSession` owns a RootEncoder `RtmpStream`, a GL interface, and an
 - When Share Screen is enabled, create exactly one MediaProjection VirtualDisplay. Feed its frames to both compositor chains through a dedicated GPU frame fan-out adapter. Do not create a second VirtualDisplay for the same projection.
 - If no Share Screen source is active, each scene compositor can render independently without the capture fan-out adapter.
 
+## RootEncoder integration spike findings
+
+RootEncoder 2.8.1 exposes a second encoder configuration through `prepareVideo(..., recordWidth, recordHeight, recordBitrate)`. However, its documented contract rejects a different record aspect ratio from the stream aspect ratio. That built-in stream-plus-record path therefore cannot directly satisfy simultaneous 9:16 and 16:9 outputs.
+
+RootEncoder's `addMultiPreviewSurface` / `addPreviewSurface` APIs are for preview surfaces, not a second encoded RTMP rendition. They must not be mistaken for dual encoder output.
+
+A viable optimization to investigate is a small, pinned RootEncoder fork that:
+1. Uses one source/capture and one shared audio encoder/mixer.
+2. Renders the two logical scene layouts through separate output-specific GL passes.
+3. Feeds two independent video encoder input surfaces with the correct portrait and landscape frame geometry.
+4. Exposes the second encoded video output to a second RTMP client, while forwarding the shared AAC packets to both clients.
+5. Preserves independent RTMP state, timestamps, keyframe/configuration handling, and teardown for each destination.
+
+This approach may avoid duplicating MediaProjection capture and audio encoding, but it requires a RootEncoder fork and dedicated tests. It is not implemented yet. Before choosing it over two independent stream sessions plus GPU frame fan-out, build a minimal technical spike that proves both aspect ratios, independent overlays, matching timestamps, and failure isolation.
+
 ## Capture fan-out requirement
 
 The capture fan-out adapter must:
