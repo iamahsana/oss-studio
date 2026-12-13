@@ -67,10 +67,9 @@ class DualOutputSessionCoordinator(
      * the other orientation from being prepared.
      */
     fun prepare(): List<OutputSnapshot> {
-        entries.forEach { entry ->
-            synchronized(this) {
-                if (entry.state != State.NEW) return@forEach
-            }
+        for (entry in entries) {
+            val shouldPrepare = synchronized(this) { entry.state == State.NEW }
+            if (!shouldPrepare) continue
             val result = runCatching { entry.pipeline.prepare() }
             val next = when {
                 result.isSuccess && result.getOrDefault(false) -> State.PREPARED
@@ -89,7 +88,7 @@ class DualOutputSessionCoordinator(
      * own orientation; a failed output does not cancel its sibling.
      */
     fun start(): List<OutputSnapshot> {
-        entries.forEach { entry ->
+        for (entry in entries) {
             val shouldStart = synchronized(this) {
                 if (entry.state == State.PREPARED) {
                     entry.state = State.STARTING
@@ -123,7 +122,7 @@ class DualOutputSessionCoordinator(
      * pipeline's resources for a safe retry and does not block its sibling.
      */
     fun stop(): List<OutputSnapshot> {
-        entries.forEach { entry ->
+        for (entry in entries) {
             val shouldStop = synchronized(this) {
                 entry.resourcesAllocated && entry.state != State.STOPPED
             }
