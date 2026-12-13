@@ -97,7 +97,6 @@ import com.iamahsana.ossstudio.scene.model.clampedToCanvas
 import com.iamahsana.ossstudio.scene.model.rotatedBounds
 import com.iamahsana.ossstudio.scene.model.SceneProject
 import com.iamahsana.ossstudio.scene.model.CanvasOrientation
-import com.iamahsana.ossstudio.scene.model.SceneLayoutVariant
 import com.iamahsana.ossstudio.scene.model.Scene
 import com.iamahsana.ossstudio.scene.model.CropRect
 import com.iamahsana.ossstudio.scene.model.SceneProjectEditor
@@ -168,9 +167,14 @@ fun SceneEditorScreen(
             editingOrientation != primaryBefore?.canvas?.orientation &&
             alternate != null && primaryAfter != null
         ) {
+            val beforeIds = primaryBefore.elements.mapTo(mutableSetOf()) { it.id }
+            val afterIds = primaryAfter.elements.mapTo(mutableSetOf()) { it.id }
+            val structuralChange = beforeIds != afterIds
             val beforeById = primaryBefore.elements.associateBy { it.id }
             val afterById = primaryAfter.elements.associateBy { it.id }
-            val nextElements = alternate.elements.map { variantElement ->
+            val nextElements = if (structuralChange) {
+                primaryAfter.alternateLayout?.elements ?: alternate.elements
+            } else alternate.elements.map { variantElement ->
                 val before = beforeById[variantElement.id] ?: return@map variantElement
                 val after = afterById[variantElement.id] ?: return@map variantElement
                 variantElement.copy(
@@ -183,7 +187,7 @@ fun SceneEditorScreen(
                     groupId = if (before.groupId != after.groupId) after.groupId else variantElement.groupId
                 )
             }
-            val nextAlternate = alternate.copy(
+            val nextAlternate = (if (structuralChange) primaryAfter.alternateLayout ?: alternate else alternate).copy(
                 backgroundArgb = if (primaryBefore.backgroundArgb != primaryAfter.backgroundArgb)
                     primaryAfter.backgroundArgb else alternate.backgroundArgb,
                 elements = nextElements
