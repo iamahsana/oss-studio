@@ -803,4 +803,58 @@ class SceneProjectEditorTest {
             scene.elements.sortedBy { it.zIndex }.map { it.id }
         )
     }
+
+    @Test
+    fun editingPromotedAlternateLayoutRestoresWithoutChangingPrimaryGeometry() {
+        val original = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val primaryBefore = original.scenes.single().elements
+        val projected = SceneProjectEditor.projectForOrientation(
+            original, "scene", CanvasOrientation.LANDSCAPE
+        )
+        val selected = projected.scenes.single()
+        assertEquals(CanvasOrientation.LANDSCAPE, selected.canvas.orientation)
+
+        val changed = SceneProjectEditor.updateTransform(
+            projected,
+            "scene",
+            "first",
+            selected.elements.first().transform.copy(x = 900f, y = 300f),
+            30L
+        )
+        val restored = SceneProjectEditor.restoreOrientationEdit(
+            original, changed, "scene", CanvasOrientation.LANDSCAPE
+        )
+        val result = restored.scenes.single()
+
+        assertEquals(primaryBefore, result.elements)
+        assertEquals(900f, result.alternateLayout!!.elements.first { it.id == "first" }.transform.x)
+        assertEquals(300f, result.alternateLayout.elements.first { it.id == "first" }.transform.y)
+    }
+
+    @Test
+    fun alternateLayoutLockStateControlsEditingIndependently() {
+        val original = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val unlockedAlternate = SceneProjectEditor.updateLayout(
+            original, "scene", CanvasOrientation.LANDSCAPE, 30L
+        ) { layout ->
+            layout.copy(elements = layout.elements.map {
+                if (it.id == "first") it.copy(locked = false) else it
+            })
+        }
+        val primaryLocked = SceneProjectEditor.setElementLocked(
+            unlockedAlternate, "scene", "first", true, 40L
+        )
+        val projected = SceneProjectEditor.projectForOrientation(
+            primaryLocked, "scene", CanvasOrientation.LANDSCAPE
+        )
+        val transform = projected.scenes.single().elements.first { it.id == "first" }.transform
+        val edited = SceneProjectEditor.updateTransform(
+            projected, "scene", "first", transform.copy(x = 700f), 50L
+        )
+        val restored = SceneProjectEditor.restoreOrientationEdit(
+            primaryLocked, edited, "scene", CanvasOrientation.LANDSCAPE
+        )
+        assertEquals(700f, restored.scenes.single().alternateLayout!!.elements.first { it.id == "first" }.transform.x)
+        assertTrue(restored.scenes.single().elements.first { it.id == "first" }.locked)
+    }
 }
