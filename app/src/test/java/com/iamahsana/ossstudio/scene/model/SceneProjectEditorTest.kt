@@ -727,4 +727,46 @@ class SceneProjectEditorTest {
         val dual = SceneProjectEditor.setLayoutMode(withAlternate, SceneLayoutMode.DUAL, 30L)
         assertEquals(SceneLayoutMode.DUAL, dual.layoutMode)
     }
+
+    @Test
+    fun addElementKeepsLogicalIdentityAcrossBothLayouts() {
+        val dualLayout = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val updated = SceneProjectEditor.addElement(dualLayout, "scene", "a", 30L)
+        val scene = updated.scenes.single()
+        assertEquals(scene.elements.map { it.id }.toSet(), scene.alternateLayout!!.elements.map { it.id }.toSet())
+        assertEquals(scene.elements.map { it.sourceId }.toSet(), scene.alternateLayout.elements.map { it.sourceId }.toSet())
+    }
+
+    @Test
+    fun duplicateAndRemoveElementUpdateBothLayouts() {
+        val dualLayout = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val duplicated = SceneProjectEditor.duplicateElement(dualLayout, "scene", "first", 30L)
+        val duplicatedScene = duplicated.scenes.single()
+        assertEquals(duplicatedScene.elements.map { it.id }.toSet(), duplicatedScene.alternateLayout!!.elements.map { it.id }.toSet())
+        val duplicateId = duplicatedScene.elements.first { it.id != "first" && it.id != "second" }.id
+        val removed = SceneProjectEditor.removeElement(duplicated, "scene", duplicateId, 40L)
+        val removedScene = removed.scenes.single()
+        assertEquals(removedScene.elements.map { it.id }.toSet(), removedScene.alternateLayout!!.elements.map { it.id }.toSet())
+        assertFalse(removedScene.elements.any { it.id == duplicateId })
+    }
+
+    @Test
+    fun removingSourceRemovesItsElementsFromBothLayouts() {
+        val dualLayout = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val updated = SceneProjectEditor.removeSource(dualLayout, "a", 30L)
+        val scene = updated.scenes.single()
+        assertEquals(scene.elements.map { it.id }.toSet(), scene.alternateLayout!!.elements.map { it.id }.toSet())
+        assertFalse(scene.alternateLayout.elements.any { it.sourceId == "a" })
+    }
+
+    @Test
+    fun movingLayerKeepsBothVariantsWithSameLogicalLayerOrder() {
+        val dualLayout = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val updated = SceneProjectEditor.moveElement(dualLayout, "scene", "second", 0, 30L)
+        val scene = updated.scenes.single()
+        assertEquals(
+            scene.elements.sortedBy { it.zIndex }.map { it.id },
+            scene.alternateLayout!!.elements.sortedBy { it.zIndex }.map { it.id }
+        )
+    }
 }
