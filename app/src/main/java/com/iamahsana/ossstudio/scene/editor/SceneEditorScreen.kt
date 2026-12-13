@@ -371,7 +371,7 @@ fun SceneEditorScreen(
                 timestamp
             )
             // Backgrounds must render beneath every existing scene element.
-            SceneProjectEditor.moveElement(fullCanvas, activeScene.id, newElementId, 0, timestamp)
+            SceneProjectEditor.moveElementInLayout(fullCanvas, activeScene.id, newElementId, 0, editingOrientation, timestamp)
         } else added
         selectedElementId = newElementId
         selectedElementIds = setOf(newElementId)
@@ -1634,13 +1634,13 @@ fun SceneEditorScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedButton(enabled = !selectedElement.locked && layerIndex > 0, onClick = {
-                                applyProject(SceneProjectEditor.moveElement(
-                                    currentProject, scene.id, selectedElement.id, layerIndex - 1, System.currentTimeMillis()
+                                applyProject(SceneProjectEditor.moveElementInLayout(
+                                    currentProject, scene.id, selectedElement.id, layerIndex - 1, editingOrientation, System.currentTimeMillis()
                                 ))
                             }) { Text("Turunkan layer") }
                             OutlinedButton(enabled = !selectedElement.locked && layerIndex in 0 until orderedElements.lastIndex, onClick = {
-                                applyProject(SceneProjectEditor.moveElement(
-                                    currentProject, scene.id, selectedElement.id, layerIndex + 1, System.currentTimeMillis()
+                                applyProject(SceneProjectEditor.moveElementInLayout(
+                                    currentProject, scene.id, selectedElement.id, layerIndex + 1, editingOrientation, System.currentTimeMillis()
                                 ))
                             }) { Text("Naikkan layer") }
                             OutlinedButton(enabled = !selectedElement.locked, onClick = {
@@ -1971,8 +1971,8 @@ fun SceneEditorScreen(
                             modifier = Modifier.testTag("scene-layer-move-up-" + element.id),
                             enabled = layerPosition > 0,
                             onClick = {
-                                applyProject(SceneProjectEditor.moveElement(
-                                    currentProject, scene.id, element.id, layerPosition - 1, System.currentTimeMillis()
+                                applyProject(SceneProjectEditor.moveElementInLayout(
+                                    currentProject, scene.id, element.id, layerPosition - 1, editingOrientation, System.currentTimeMillis()
                                 ))
                             }
                         ) { Text("↑") }
@@ -1980,8 +1980,8 @@ fun SceneEditorScreen(
                             modifier = Modifier.testTag("scene-layer-move-down-" + element.id),
                             enabled = layerPosition < layerCount - 1,
                             onClick = {
-                                applyProject(SceneProjectEditor.moveElement(
-                                    currentProject, scene.id, element.id, layerPosition + 1, System.currentTimeMillis()
+                                applyProject(SceneProjectEditor.moveElementInLayout(
+                                    currentProject, scene.id, element.id, layerPosition + 1, editingOrientation, System.currentTimeMillis()
                                 ))
                             }
                         ) { Text("↓") }
@@ -1989,8 +1989,8 @@ fun SceneEditorScreen(
                             modifier = Modifier.testTag("scene-layer-send-back-" + element.id),
                             enabled = layerPosition > 0,
                             onClick = {
-                                applyProject(SceneProjectEditor.moveElement(
-                                    currentProject, scene.id, element.id, 0, System.currentTimeMillis()
+                                applyProject(SceneProjectEditor.moveElementInLayout(
+                                    currentProject, scene.id, element.id, 0, editingOrientation, System.currentTimeMillis()
                                 ))
                             }
                         ) { Text("Paling bawah") }
@@ -1998,8 +1998,8 @@ fun SceneEditorScreen(
                             modifier = Modifier.testTag("scene-layer-bring-front-" + element.id),
                             enabled = layerPosition < layerCount - 1,
                             onClick = {
-                                applyProject(SceneProjectEditor.moveElement(
-                                    currentProject, scene.id, element.id, layerCount - 1, System.currentTimeMillis()
+                                applyProject(SceneProjectEditor.moveElementInLayout(
+                                    currentProject, scene.id, element.id, layerCount - 1, editingOrientation, System.currentTimeMillis()
                                 ))
                             }
                         ) { Text("Paling atas") }
