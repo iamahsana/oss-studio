@@ -59,6 +59,15 @@ class SceneProjectJsonCodecMigrationTest {
     }
 
     @Test
+    fun schemaV4RejectsMissingLiveOrientation() {
+        val invalid = JSONObject(SceneProjectJsonCodec.encode(sampleProject()))
+            .remove("liveOrientation")
+            .toString()
+
+        assertTrue(runCatching { SceneProjectJsonCodec.decode(invalid) }.isFailure)
+    }
+
+    @Test
     fun rejectsUnsupportedFutureSchema() {
         val future = JSONObject(SceneProjectJsonCodec.encode(sampleProject()))
             .put("schemaVersion", 99)
