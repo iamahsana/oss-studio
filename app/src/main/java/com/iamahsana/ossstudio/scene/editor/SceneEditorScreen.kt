@@ -250,7 +250,6 @@ fun SceneEditorScreen(
             }.onFailure { mediaStatus = it.message ?: "Tidak dapat memulai impor media" }
         }
     }
-    val storedScene = activeSceneForEditing
     val scene = editorProject.scenes.firstOrNull { it.id == editorProject.activeSceneId }
         ?: editorProject.scenes.firstOrNull()
     fun openCanvasSettings() {
@@ -371,6 +370,7 @@ fun SceneEditorScreen(
         if (scene == null) {
             Text("Project ini belum memiliki scene.")
         } else {
+            val storedScene = currentProject.scenes.firstOrNull { it.id == scene.id } ?: scene
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
