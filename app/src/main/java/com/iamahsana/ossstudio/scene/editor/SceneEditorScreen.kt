@@ -97,6 +97,7 @@ import com.iamahsana.ossstudio.scene.model.clampedToCanvas
 import com.iamahsana.ossstudio.scene.model.rotatedBounds
 import com.iamahsana.ossstudio.scene.model.SceneProject
 import com.iamahsana.ossstudio.scene.model.CanvasOrientation
+import com.iamahsana.ossstudio.scene.model.SceneLayoutVariant
 import com.iamahsana.ossstudio.scene.model.Scene
 import com.iamahsana.ossstudio.scene.model.CropRect
 import com.iamahsana.ossstudio.scene.model.SceneProjectEditor
@@ -153,53 +154,54 @@ fun SceneEditorScreen(
         SceneProjectRepository(SceneProjectStoreProvider.database(context))
     }
     val autosave = remember(repository) { SceneProjectAutosave(repository) }
-    val latestProject = rememberUpdatedState(currentProject)
+    val activeSceneForEditing = currentProject.scenes.firstOrNull { it.id == currentProject.activeSceneId }
+        ?: currentProject.scenes.firstOrNull()
+    val editorProject = remember(currentProject, editingOrientation) {
+        val active = activeSceneForEditing
+        val alternate = active?.alternateLayout
+        if (active == null || alternate == null || alternate.canvas.orientation != editingOrientation) {
+            currentProject
+        } else {
+            val primaryAsAlternate = SceneLayoutVariant(
+                canvas = active.canvas,
+                backgroundArgb = active.backgroundArgb,
+                elements = active.elements
+            )
+            currentProject.copy(scenes = currentProject.scenes.map { sceneItem ->
+                if (sceneItem.id == active.id) sceneItem.copy(
+                    canvas = alternate.canvas,
+                    backgroundArgb = alternate.backgroundArgb,
+                    elements = alternate.elements,
+                    alternateLayout = primaryAsAlternate
+                ) else sceneItem
+            })
+        }
+    }
+    val latestProject = rememberUpdatedState(editorProject)
     fun applyProject(updated: SceneProject, historyGroup: String? = null) {
-        // The editor's existing commands operate on the primary layout. When the
-        // alternate layout is selected, transfer only fields changed by that command
-        // so unrelated geometry in the other orientation remains independent.
         val canonical = currentProject
         val activeId = canonical.activeSceneId ?: canonical.scenes.firstOrNull()?.id
-        val primaryBefore = canonical.scenes.firstOrNull { it.id == activeId }
-        val primaryAfter = updated.scenes.firstOrNull { it.id == activeId }
-        val alternate = primaryBefore?.alternateLayout
+        val originalScene = canonical.scenes.firstOrNull { it.id == activeId }
+        val editedScene = updated.scenes.firstOrNull { it.id == activeId }
         val persisted = if (
-            editingOrientation != primaryBefore?.canvas?.orientation &&
-            alternate != null && primaryAfter != null
+            originalScene?.alternateLayout?.canvas?.orientation == editingOrientation &&
+            editedScene?.alternateLayout != null
         ) {
-            val beforeIds = primaryBefore.elements.mapTo(mutableSetOf()) { it.id }
-            val afterIds = primaryAfter.elements.mapTo(mutableSetOf()) { it.id }
-            val structuralChange = beforeIds != afterIds
-            val beforeById = primaryBefore.elements.associateBy { it.id }
-            val afterById = primaryAfter.elements.associateBy { it.id }
-            val nextElements = if (structuralChange) {
-                primaryAfter.alternateLayout?.elements ?: alternate.elements
-            } else alternate.elements.map { variantElement ->
-                val before = beforeById[variantElement.id] ?: return@map variantElement
-                val after = afterById[variantElement.id] ?: return@map variantElement
-                variantElement.copy(
-                    transform = if (before.transform != after.transform) after.transform else variantElement.transform,
-                    crop = if (before.crop != after.crop) after.crop else variantElement.crop,
-                    opacity = if (before.opacity != after.opacity) after.opacity else variantElement.opacity,
-                    visible = if (before.visible != after.visible) after.visible else variantElement.visible,
-                    locked = if (before.locked != after.locked) after.locked else variantElement.locked,
-                    zIndex = primaryAfter.alternateLayout?.elements?.firstOrNull { it.id == variantElement.id }?.zIndex ?: variantElement.zIndex,
-                    groupId = if (before.groupId != after.groupId) after.groupId else variantElement.groupId
+            // The editor operates on a temporary project with the chosen layout
+            // promoted to the primary slot. Swap it back before history/autosave.
+            val restored = editedScene.copy(
+                canvas = editedScene.alternateLayout.canvas,
+                backgroundArgb = editedScene.alternateLayout.backgroundArgb,
+                elements = editedScene.alternateLayout.elements,
+                alternateLayout = SceneLayoutVariant(
+                    canvas = editedScene.canvas,
+                    backgroundArgb = editedScene.backgroundArgb,
+                    elements = editedScene.elements
                 )
-            }
-            val nextAlternate = (if (structuralChange) primaryAfter.alternateLayout ?: alternate else alternate).copy(
-                backgroundArgb = if (primaryBefore.backgroundArgb != primaryAfter.backgroundArgb)
-                    primaryAfter.backgroundArgb else alternate.backgroundArgb,
-                elements = nextElements
             )
-            canonical.copy(
-                sources = updated.sources,
-                assets = updated.assets,
-                scenes = canonical.scenes.map { item ->
-                    if (item.id == activeId) item.copy(alternateLayout = nextAlternate) else item
-                },
-                updatedAtEpochMillis = maxOf(canonical.updatedAtEpochMillis, updated.updatedAtEpochMillis)
-            )
+            updated.copy(scenes = updated.scenes.map { item ->
+                if (item.id == activeId) restored else item
+            })
         } else updated
         history.record(persisted, historyGroup)
         historyVersion++
@@ -279,16 +281,9 @@ fun SceneEditorScreen(
             }.onFailure { mediaStatus = it.message ?: "Tidak dapat memulai impor media" }
         }
     }
-    val storedScene = currentProject.scenes.firstOrNull { it.id == currentProject.activeSceneId }
-        ?: currentProject.scenes.firstOrNull()
-    val scene = storedScene?.let { stored ->
-        val layout = stored.layoutFor(editingOrientation)
-        if (layout == null) stored else stored.copy(
-            canvas = layout.canvas,
-            backgroundArgb = layout.backgroundArgb,
-            elements = layout.elements
-        )
-    }
+    val storedScene = activeSceneForEditing
+    val scene = editorProject.scenes.firstOrNull { it.id == editorProject.activeSceneId }
+        ?: editorProject.scenes.firstOrNull()
     fun openCanvasSettings() {
         showCanvasSettings = true
     }
@@ -316,7 +311,7 @@ fun SceneEditorScreen(
             if (value == null) settings.remove(key) else settings[key] = value
         }
         val updatedSource = source.copy(settings = settings)
-        applyProject(SceneProjectEditor.updateSource(currentProject, updatedSource, System.currentTimeMillis()))
+        applyProject(SceneProjectEditor.updateSource(editorProject, updatedSource, System.currentTimeMillis()))
     }
 
     fun updateTextSetting(key: String, value: String) {
@@ -336,7 +331,7 @@ fun SceneEditorScreen(
             text = text
         )
         val timestamp = System.currentTimeMillis()
-        val withSource = SceneProjectEditor.addSource(currentProject, source, timestamp)
+        val withSource = SceneProjectEditor.addSource(editorProject, source, timestamp)
         val updated = SceneProjectEditor.addElement(withSource, activeScene.id, source.id, timestamp)
         selectedElementId = updated.scenes.first { it.id == activeScene.id }.elements.last().id
         editingText = text.orEmpty()
@@ -354,7 +349,7 @@ fun SceneEditorScreen(
             typeId = element.typeId
         )
         val timestamp = System.currentTimeMillis()
-        val withSource = SceneProjectEditor.addSource(currentProject, source, timestamp)
+        val withSource = SceneProjectEditor.addSource(editorProject, source, timestamp)
         val added = SceneProjectEditor.addElement(withSource, activeScene.id, source.id, timestamp)
         val newElementId = added.scenes.first { it.id == activeScene.id }.elements.last().id
         val updated = if (element.kind == "background") {
@@ -413,7 +408,7 @@ fun SceneEditorScreen(
             ) {
                 currentProject.scenes.forEach { item ->
                     OutlinedButton(onClick = {
-                        applyProject(SceneProjectEditor.setActiveScene(currentProject, item.id, System.currentTimeMillis()))
+                        applyProject(SceneProjectEditor.setActiveScene(editorProject, item.id, System.currentTimeMillis()))
                         selectedElementId = null
                         editingOrientation = item.canvas.orientation
                     }) { Text(if (item.id == scene.id) "✓ ${item.name}" else item.name) }
@@ -424,7 +419,7 @@ fun SceneEditorScreen(
                         name = "Scene ${currentProject.scenes.size + 1}",
                         canvas = scene.canvas
                     )
-                    val withScene = SceneProjectEditor.addScene(currentProject, newScene, System.currentTimeMillis())
+                    val withScene = SceneProjectEditor.addScene(editorProject, newScene, System.currentTimeMillis())
                     applyProject(SceneProjectEditor.setActiveScene(withScene, newScene.id, System.currentTimeMillis()))
                     selectedElementId = null
                     editingOrientation = newScene.canvas.orientation
@@ -1127,7 +1122,7 @@ fun SceneEditorScreen(
                                 enabled = !selectedElement.locked,
                                 onClick = {
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(flipHorizontal = !elementTransform.flipHorizontal), System.currentTimeMillis()
                                     ))
                                 }
@@ -1137,7 +1132,7 @@ fun SceneEditorScreen(
                                 enabled = !selectedElement.locked,
                                 onClick = {
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(flipVertical = !elementTransform.flipVertical), System.currentTimeMillis()
                                     ))
                                 }
@@ -1149,7 +1144,7 @@ fun SceneEditorScreen(
                             value = elementTransform.x.coerceIn(0f, (scene.canvas.width - elementTransform.width).coerceAtLeast(0f)),
                             onValueChange = { value ->
                                 if (!selectedElement.locked) applyProject(SceneProjectEditor.updateTransform(
-                                    currentProject, scene.id, selectedElement.id,
+                                    editorProject, scene.id, selectedElement.id,
                                     elementTransform.copy(x = value), System.currentTimeMillis()
                                 ))
                             },
@@ -1162,7 +1157,7 @@ fun SceneEditorScreen(
                             value = elementTransform.y.coerceIn(0f, (scene.canvas.height - elementTransform.height).coerceAtLeast(0f)),
                             onValueChange = { value ->
                                 if (!selectedElement.locked) applyProject(SceneProjectEditor.updateTransform(
-                                    currentProject, scene.id, selectedElement.id,
+                                    editorProject, scene.id, selectedElement.id,
                                     elementTransform.copy(y = value), System.currentTimeMillis()
                                 ))
                             },
@@ -1177,7 +1172,7 @@ fun SceneEditorScreen(
                                 if (!selectedElement.locked) {
                                     val x = elementTransform.x.coerceAtMost((scene.canvas.width - value).coerceAtLeast(0f))
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(x = x, width = value), System.currentTimeMillis()
                                     ))
                                 }
@@ -1193,7 +1188,7 @@ fun SceneEditorScreen(
                                 if (!selectedElement.locked) {
                                     val y = elementTransform.y.coerceAtMost((scene.canvas.height - value).coerceAtLeast(0f))
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(y = y, height = value), System.currentTimeMillis()
                                     ))
                                 }
@@ -1207,7 +1202,7 @@ fun SceneEditorScreen(
                             value = ((elementTransform.rotationDegrees % 360f) + 360f) % 360f,
                             onValueChange = { value ->
                                 if (!selectedElement.locked) applyProject(SceneProjectEditor.updateTransform(
-                                    currentProject, scene.id, selectedElement.id,
+                                    editorProject, scene.id, selectedElement.id,
                                     elementTransform.copy(rotationDegrees = value), System.currentTimeMillis()
                                 ))
                             },
@@ -1226,7 +1221,7 @@ fun SceneEditorScreen(
                                 onClick = {
                                     val next = ((elementTransform.rotationDegrees - 90f) % 360f + 360f) % 360f
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(rotationDegrees = next), System.currentTimeMillis()
                                     ))
                                 }
@@ -1237,7 +1232,7 @@ fun SceneEditorScreen(
                                 onClick = {
                                     val next = ((elementTransform.rotationDegrees + 90f) % 360f + 360f) % 360f
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(rotationDegrees = next), System.currentTimeMillis()
                                     ))
                                 }
@@ -1247,7 +1242,7 @@ fun SceneEditorScreen(
                                 enabled = !selectedElement.locked && elementTransform.rotationDegrees != 0f,
                                 onClick = {
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(rotationDegrees = 0f), System.currentTimeMillis()
                                     ))
                                 }
@@ -1263,7 +1258,7 @@ fun SceneEditorScreen(
                                 enabled = !selectedElement.locked,
                                 onClick = {
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(x = elementTransform.x - elementTransform.rotatedBounds().left), System.currentTimeMillis()
                                     ))
                                 }
@@ -1273,7 +1268,7 @@ fun SceneEditorScreen(
                                 enabled = !selectedElement.locked,
                                 onClick = {
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(x = elementTransform.x + (scene.canvas.width - elementTransform.rotatedBounds().width) / 2f - elementTransform.rotatedBounds().left),
                                         System.currentTimeMillis()
                                     ))
@@ -1284,7 +1279,7 @@ fun SceneEditorScreen(
                                 enabled = !selectedElement.locked,
                                 onClick = {
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(x = elementTransform.x + scene.canvas.width - elementTransform.rotatedBounds().right),
                                         System.currentTimeMillis()
                                     ))
@@ -1300,7 +1295,7 @@ fun SceneEditorScreen(
                                 enabled = !selectedElement.locked,
                                 onClick = {
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(y = elementTransform.y - elementTransform.rotatedBounds().top), System.currentTimeMillis()
                                     ))
                                 }
@@ -1310,7 +1305,7 @@ fun SceneEditorScreen(
                                 enabled = !selectedElement.locked,
                                 onClick = {
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(y = elementTransform.y + (scene.canvas.height - elementTransform.rotatedBounds().height) / 2f - elementTransform.rotatedBounds().top),
                                         System.currentTimeMillis()
                                     ))
@@ -1321,7 +1316,7 @@ fun SceneEditorScreen(
                                 enabled = !selectedElement.locked,
                                 onClick = {
                                     applyProject(SceneProjectEditor.updateTransform(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         elementTransform.copy(y = elementTransform.y + scene.canvas.height - elementTransform.rotatedBounds().bottom),
                                         System.currentTimeMillis()
                                     ))
@@ -1333,7 +1328,7 @@ fun SceneEditorScreen(
                             value = selectedElement.opacity,
                             onValueChange = {
                                 if (!selectedElement.locked) applyProject(SceneProjectEditor.setElementOpacity(
-                                    currentProject, scene.id, selectedElement.id, it, System.currentTimeMillis()
+                                    editorProject, scene.id, selectedElement.id, it, System.currentTimeMillis()
                                 ))
                             },
                             valueRange = 0f..1f,
@@ -1357,7 +1352,7 @@ fun SceneEditorScreen(
                                 value = crop.left.coerceIn(0f, maxLeft),
                                 onValueChange = { value ->
                                     applyProject(SceneProjectEditor.updateElementCrop(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         crop.copy(left = value.coerceAtMost(maxLeft)), System.currentTimeMillis()
                                     ))
                                 },
@@ -1370,7 +1365,7 @@ fun SceneEditorScreen(
                                 value = crop.right.coerceIn(minRight, 1f),
                                 onValueChange = { value ->
                                     applyProject(SceneProjectEditor.updateElementCrop(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         crop.copy(right = value.coerceAtLeast(minRight)), System.currentTimeMillis()
                                     ))
                                 },
@@ -1384,7 +1379,7 @@ fun SceneEditorScreen(
                                 value = crop.top.coerceIn(0f, maxTop),
                                 onValueChange = { value ->
                                     applyProject(SceneProjectEditor.updateElementCrop(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         crop.copy(top = value.coerceAtMost(maxTop)), System.currentTimeMillis()
                                     ))
                                 },
@@ -1397,7 +1392,7 @@ fun SceneEditorScreen(
                                 value = crop.bottom.coerceIn(minBottom, 1f),
                                 onValueChange = { value ->
                                     applyProject(SceneProjectEditor.updateElementCrop(
-                                        currentProject, scene.id, selectedElement.id,
+                                        editorProject, scene.id, selectedElement.id,
                                         crop.copy(bottom = value.coerceAtLeast(minBottom)), System.currentTimeMillis()
                                     ))
                                 },
@@ -1406,7 +1401,7 @@ fun SceneEditorScreen(
                             )
                             OutlinedButton(enabled = !selectedElement.locked, onClick = {
                                 applyProject(SceneProjectEditor.updateElementCrop(
-                                    currentProject, scene.id, selectedElement.id, CropRect(), System.currentTimeMillis()
+                                    editorProject, scene.id, selectedElement.id, CropRect(), System.currentTimeMillis()
                                 ))
                             }) { Text("Reset crop") }
                         }
@@ -1416,7 +1411,7 @@ fun SceneEditorScreen(
                                 checked = selectedSource.enabled,
                                 onCheckedChange = { enabled ->
                                     applyProject(SceneProjectEditor.updateSource(
-                                        currentProject, selectedSource.copy(enabled = enabled), System.currentTimeMillis()
+                                        editorProject, selectedSource.copy(enabled = enabled), System.currentTimeMillis()
                                     ))
                                 }
                             )
@@ -1442,7 +1437,7 @@ fun SceneEditorScreen(
                                 } else {
                                     selectedSource.copy(settings = selectedSource.settings + ("text" to editingText))
                                 }
-                                applyProject(SceneProjectEditor.updateSource(currentProject, updatedSource, System.currentTimeMillis()))
+                                applyProject(SceneProjectEditor.updateSource(editorProject, updatedSource, System.currentTimeMillis()))
                             }) { Text("Terapkan teks") }
                             val fontSize = selectedSource.settings["fontSize"]?.toFloatOrNull() ?: 48f
                             Text("Ukuran font: ${fontSize.toInt()} px")
@@ -1641,18 +1636,18 @@ fun SceneEditorScreen(
                         ) {
                             OutlinedButton(enabled = !selectedElement.locked && layerIndex > 0, onClick = {
                                 applyProject(SceneProjectEditor.moveElementInLayout(
-                                    currentProject, scene.id, selectedElement.id, layerIndex - 1, editingOrientation, System.currentTimeMillis()
+                                    editorProject, scene.id, selectedElement.id, layerIndex - 1, editingOrientation, System.currentTimeMillis()
                                 ))
                             }) { Text("Turunkan layer") }
                             OutlinedButton(enabled = !selectedElement.locked && layerIndex in 0 until orderedElements.lastIndex, onClick = {
                                 applyProject(SceneProjectEditor.moveElementInLayout(
-                                    currentProject, scene.id, selectedElement.id, layerIndex + 1, editingOrientation, System.currentTimeMillis()
+                                    editorProject, scene.id, selectedElement.id, layerIndex + 1, editingOrientation, System.currentTimeMillis()
                                 ))
                             }) { Text("Naikkan layer") }
                             OutlinedButton(enabled = !selectedElement.locked, onClick = {
                                 val transform = selectedElement.transform
                                 applyProject(SceneProjectEditor.updateTransform(
-                                    currentProject, scene.id, selectedElement.id,
+                                    editorProject, scene.id, selectedElement.id,
                                     transform.copy(width = (transform.width + 40f).coerceAtMost(scene.canvas.width - transform.x)),
                                     System.currentTimeMillis()
                                 ))
@@ -1660,7 +1655,7 @@ fun SceneEditorScreen(
                             OutlinedButton(enabled = !selectedElement.locked, onClick = {
                                 val transform = selectedElement.transform
                                 applyProject(SceneProjectEditor.updateTransform(
-                                    currentProject, scene.id, selectedElement.id,
+                                    editorProject, scene.id, selectedElement.id,
                                     transform.copy(height = (transform.height + 40f).coerceAtMost(scene.canvas.height - transform.y)),
                                     System.currentTimeMillis()
                                 ))
@@ -1668,7 +1663,7 @@ fun SceneEditorScreen(
                             OutlinedButton(enabled = !selectedElement.locked && selectedElement.transform.width > 16f, onClick = {
                                 val transform = selectedElement.transform
                                 applyProject(SceneProjectEditor.updateTransform(
-                                    currentProject, scene.id, selectedElement.id,
+                                    editorProject, scene.id, selectedElement.id,
                                     transform.copy(width = (transform.width - 40f).coerceAtLeast(16f)),
                                     System.currentTimeMillis()
                                 ))
@@ -1676,7 +1671,7 @@ fun SceneEditorScreen(
                             OutlinedButton(enabled = !selectedElement.locked && selectedElement.transform.height > 16f, onClick = {
                                 val transform = selectedElement.transform
                                 applyProject(SceneProjectEditor.updateTransform(
-                                    currentProject, scene.id, selectedElement.id,
+                                    editorProject, scene.id, selectedElement.id,
                                     transform.copy(height = (transform.height - 40f).coerceAtLeast(16f)),
                                     System.currentTimeMillis()
                                 ))
@@ -1684,7 +1679,7 @@ fun SceneEditorScreen(
                             OutlinedButton(enabled = !selectedElement.locked, onClick = {
                                 val transform = selectedElement.transform
                                 applyProject(SceneProjectEditor.updateTransform(
-                                    currentProject, scene.id, selectedElement.id,
+                                    editorProject, scene.id, selectedElement.id,
                                     transform.copy(rotationDegrees = transform.rotationDegrees - 15f),
                                     System.currentTimeMillis()
                                 ))
@@ -1692,7 +1687,7 @@ fun SceneEditorScreen(
                             OutlinedButton(enabled = !selectedElement.locked, onClick = {
                                 val transform = selectedElement.transform
                                 applyProject(SceneProjectEditor.updateTransform(
-                                    currentProject, scene.id, selectedElement.id,
+                                    editorProject, scene.id, selectedElement.id,
                                     transform.copy(rotationDegrees = transform.rotationDegrees + 15f),
                                     System.currentTimeMillis()
                                 ))
@@ -1701,24 +1696,24 @@ fun SceneEditorScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
                                 val duplicated = SceneProjectEditor.duplicateElement(
-                                    currentProject, scene.id, selectedElement.id, System.currentTimeMillis()
+                                    editorProject, scene.id, selectedElement.id, System.currentTimeMillis()
                                 )
                                 selectedElementId = duplicated.scenes.first { it.id == scene.id }.elements.last().id
                                 applyProject(duplicated)
                             }) { Text("Duplikat") }
                             OutlinedButton(onClick = {
                                 applyProject(SceneProjectEditor.setElementLocked(
-                                    currentProject, scene.id, selectedElement.id, !selectedElement.locked, System.currentTimeMillis()
+                                    editorProject, scene.id, selectedElement.id, !selectedElement.locked, System.currentTimeMillis()
                                 ))
                             }) { Text(if (selectedElement.locked) "Buka kunci" else "Kunci") }
                             OutlinedButton(onClick = {
                                 applyProject(SceneProjectEditor.setElementVisibility(
-                                    currentProject, scene.id, selectedElement.id, !selectedElement.visible, System.currentTimeMillis()
+                                    editorProject, scene.id, selectedElement.id, !selectedElement.visible, System.currentTimeMillis()
                                 ))
                             }) { Text(if (selectedElement.visible) "Sembunyikan" else "Tampilkan") }
                             OutlinedButton(onClick = {
                                 applyProject(SceneProjectEditor.removeElement(
-                                    currentProject, scene.id, selectedElement.id, System.currentTimeMillis()
+                                    editorProject, scene.id, selectedElement.id, System.currentTimeMillis()
                                 ))
                                 selectedElementId = null
                             }) { Text("Hapus elemen") }
@@ -1858,7 +1853,7 @@ fun SceneEditorScreen(
                     if (canGroup) {
                         OutlinedButton(onClick = {
                             val updated = SceneProjectEditor.groupElements(
-                                currentProject, scene.id, selectedElementIds, System.currentTimeMillis()
+                                editorProject, scene.id, selectedElementIds, System.currentTimeMillis()
                             )
                             applyProject(updated)
                             multiSelectMode = false
@@ -1871,7 +1866,7 @@ fun SceneEditorScreen(
                             modifier = Modifier.testTag("scene-group-scale-up"),
                             onClick = {
                                 applyProject(SceneProjectEditor.scaleGroup(
-                                    currentProject, scene.id, selectedGroupIds.single(), 1.15f, System.currentTimeMillis()
+                                    editorProject, scene.id, selectedGroupIds.single(), 1.15f, System.currentTimeMillis()
                                 ))
                             }
                         ) { Text("Perbesar grup") }
@@ -1879,13 +1874,13 @@ fun SceneEditorScreen(
                             modifier = Modifier.testTag("scene-group-scale-down"),
                             onClick = {
                                 applyProject(SceneProjectEditor.scaleGroup(
-                                    currentProject, scene.id, selectedGroupIds.single(), 0.87f, System.currentTimeMillis()
+                                    editorProject, scene.id, selectedGroupIds.single(), 0.87f, System.currentTimeMillis()
                                 ))
                             }
                         ) { Text("Perkecil grup") }
                         OutlinedButton(onClick = {
                             applyProject(SceneProjectEditor.ungroupElements(
-                                currentProject, scene.id, selectedGroupIds.single(), System.currentTimeMillis()
+                                editorProject, scene.id, selectedGroupIds.single(), System.currentTimeMillis()
                             ))
                             multiSelectMode = false
                             selectedElementIds = selectedElementId?.let(::setOf) ?: emptySet()
@@ -1946,7 +1941,7 @@ fun SceneEditorScreen(
                             modifier = Modifier.testTag("scene-layer-visibility-" + element.id),
                             onClick = {
                                 applyProject(SceneProjectEditor.setElementVisibility(
-                                    currentProject, scene.id, element.id, !element.visible, System.currentTimeMillis()
+                                    editorProject, scene.id, element.id, !element.visible, System.currentTimeMillis()
                                 ))
                             }
                         ) { Text(if (element.visible) "Sembunyi" else "Tampil") }
@@ -1954,7 +1949,7 @@ fun SceneEditorScreen(
                             modifier = Modifier.testTag("scene-layer-lock-" + element.id),
                             onClick = {
                                 applyProject(SceneProjectEditor.setElementLocked(
-                                    currentProject, scene.id, element.id, !element.locked, System.currentTimeMillis()
+                                    editorProject, scene.id, element.id, !element.locked, System.currentTimeMillis()
                                 ))
                             }
                         ) { Text(if (element.locked) "Buka" else "Kunci") }
@@ -1964,7 +1959,7 @@ fun SceneEditorScreen(
                             onClick = {
                                 val beforeIds = scene.elements.mapTo(mutableSetOf()) { it.id }
                                 val duplicated = SceneProjectEditor.duplicateElement(
-                                    currentProject, scene.id, element.id, System.currentTimeMillis()
+                                    editorProject, scene.id, element.id, System.currentTimeMillis()
                                 )
                                 val duplicateId = duplicated.scenes.first { it.id == scene.id }
                                     .elements.first { it.id !in beforeIds }.id
@@ -1978,7 +1973,7 @@ fun SceneEditorScreen(
                             enabled = layerPosition > 0,
                             onClick = {
                                 applyProject(SceneProjectEditor.moveElementInLayout(
-                                    currentProject, scene.id, element.id, layerPosition - 1, editingOrientation, System.currentTimeMillis()
+                                    editorProject, scene.id, element.id, layerPosition - 1, editingOrientation, System.currentTimeMillis()
                                 ))
                             }
                         ) { Text("↑") }
@@ -1987,7 +1982,7 @@ fun SceneEditorScreen(
                             enabled = layerPosition < layerCount - 1,
                             onClick = {
                                 applyProject(SceneProjectEditor.moveElementInLayout(
-                                    currentProject, scene.id, element.id, layerPosition + 1, editingOrientation, System.currentTimeMillis()
+                                    editorProject, scene.id, element.id, layerPosition + 1, editingOrientation, System.currentTimeMillis()
                                 ))
                             }
                         ) { Text("↓") }
@@ -1996,7 +1991,7 @@ fun SceneEditorScreen(
                             enabled = layerPosition > 0,
                             onClick = {
                                 applyProject(SceneProjectEditor.moveElementInLayout(
-                                    currentProject, scene.id, element.id, 0, editingOrientation, System.currentTimeMillis()
+                                    editorProject, scene.id, element.id, 0, editingOrientation, System.currentTimeMillis()
                                 ))
                             }
                         ) { Text("Paling bawah") }
@@ -2005,7 +2000,7 @@ fun SceneEditorScreen(
                             enabled = layerPosition < layerCount - 1,
                             onClick = {
                                 applyProject(SceneProjectEditor.moveElementInLayout(
-                                    currentProject, scene.id, element.id, layerCount - 1, editingOrientation, System.currentTimeMillis()
+                                    editorProject, scene.id, element.id, layerCount - 1, editingOrientation, System.currentTimeMillis()
                                 ))
                             }
                         ) { Text("Paling atas") }
@@ -2047,7 +2042,7 @@ fun SceneEditorScreen(
                 TextButton(onClick = {
                     val previousAssets = currentProject.assets
                     val updated = SceneProjectEditor.removeSource(
-                        currentProject, selectedSource.id, System.currentTimeMillis()
+                        editorProject, selectedSource.id, System.currentTimeMillis()
                     )
                     val retainedAssetIds = updated.assets.mapTo(mutableSetOf()) { it.id }
                     val removedAssets = previousAssets.filterNot { it.id in retainedAssetIds }
