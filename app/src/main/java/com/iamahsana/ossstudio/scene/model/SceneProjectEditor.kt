@@ -400,9 +400,6 @@ object SceneProjectEditor {
         val sceneIndex = project.scenes.indexOfFirst { it.id == sceneId }
         require(sceneIndex >= 0) { "Scene does not exist" }
         val scene = project.scenes[sceneIndex]
-        if (orientation == scene.canvas.orientation) {
-            return moveElement(project, sceneId, elementId, targetIndex, nowEpochMillis)
-        }
         val layout = scene.layoutFor(orientation)
             ?: throw IllegalArgumentException("Requested orientation layout does not exist")
         val ordered = layout.elements.sortedBy { it.zIndex }.toMutableList()
@@ -412,7 +409,11 @@ object SceneProjectEditor {
         val moved = ordered.removeAt(fromIndex)
         ordered.add(targetIndex, moved)
         val normalized = ordered.mapIndexed { index, element -> element.copy(zIndex = index) }
-        val updatedScene = scene.withLayout(layout.copy(elements = normalized))
+        val updatedScene = if (orientation == scene.canvas.orientation) {
+            scene.copy(elements = normalized)
+        } else {
+            scene.withLayout(layout.copy(elements = normalized))
+        }
         return project.copy(
             scenes = project.scenes.toMutableList().also { it[sceneIndex] = updatedScene },
             updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
