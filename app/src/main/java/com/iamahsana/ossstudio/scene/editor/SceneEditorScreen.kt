@@ -415,6 +415,7 @@ fun SceneEditorScreen(
                     OutlinedButton(onClick = {
                         applyProject(SceneProjectEditor.setActiveScene(currentProject, item.id, System.currentTimeMillis()))
                         selectedElementId = null
+                        editingOrientation = item.canvas.orientation
                     }) { Text(if (item.id == scene.id) "✓ ${item.name}" else item.name) }
                 }
                 OutlinedButton(onClick = {
@@ -426,6 +427,7 @@ fun SceneEditorScreen(
                     val withScene = SceneProjectEditor.addScene(currentProject, newScene, System.currentTimeMillis())
                     applyProject(SceneProjectEditor.setActiveScene(withScene, newScene.id, System.currentTimeMillis()))
                     selectedElementId = null
+                    editingOrientation = newScene.canvas.orientation
                 }) { Text("＋ Scene") }
             }
             Row(
@@ -440,7 +442,9 @@ fun SceneEditorScreen(
                         editingOrientation = storedScene.canvas.orientation
                         selectedElementId = null
                     }
-                ) { Text(if (storedScene.canvas.orientation == CanvasOrientation.PORTRAIT) "Portrait ✓" else "Portrait") }
+                ) { Text(
+                    if (editingOrientation == CanvasOrientation.PORTRAIT) "Portrait ✓" else "Portrait"
+                ) }
                 OutlinedButton(
                     enabled = editingOrientation != (storedScene.alternateLayout?.canvas?.orientation
                         ?: if (storedScene.canvas.orientation == CanvasOrientation.PORTRAIT) CanvasOrientation.LANDSCAPE else CanvasOrientation.PORTRAIT),
@@ -462,8 +466,10 @@ fun SceneEditorScreen(
                         }
                     }
                 ) {
-                    Text(if (storedScene.alternateLayout == null) "＋ Buat Landscape/Portrait" else
-                        if (storedScene.alternateLayout.canvas.orientation == CanvasOrientation.PORTRAIT) "Portrait" else "Landscape")
+                    Text(if (storedScene.alternateLayout == null) "＋ Buat layout kedua" else
+                        if (editingOrientation == storedScene.alternateLayout.canvas.orientation)
+                            "${storedScene.alternateLayout.canvas.orientation.name.lowercase().replaceFirstChar { it.uppercase() }} ✓"
+                        else storedScene.alternateLayout.canvas.orientation.name.lowercase().replaceFirstChar { it.uppercase() })
                 }
                 OutlinedButton(onClick = { openCanvasSettings() }) { Text("Pengaturan canvas") }
             }
