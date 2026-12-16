@@ -77,4 +77,36 @@ class DualRtmpDestinationPlanTest {
         }
     }
 
-}
+
+    @Test
+    fun acceptsSecureRtmpsServerUrl() {
+        val profile = RtmpDestinationProfile(
+            id = "secure",
+            name = "Secure destination",
+            serverUrl = "rtmps://stream.example.com:443/live",
+            streamKey = "secret-key"
+        )
+        assertEquals("rtmps://stream.example.com:443/live/secret-key", profile.endpoint())
+    }
+
+    @Test
+    fun rejectsServerUrlContainingCredentialsQueryOrFragment() {
+        val invalidUrls = listOf(
+            "rtmp://user:password@example.com/live",
+            "rtmp://example.com/live?key=secret",
+            "rtmp://example.com/live#fragment",
+            "https://example.com/live",
+            "rtmp:///live",
+            "rtmp://example.com/live "
+        )
+        invalidUrls.forEachIndexed { index, url ->
+            assertThrows("Expected URL to be rejected: $url", IllegalArgumentException::class.java) {
+                RtmpDestinationProfile(
+                    id = "invalid-$index",
+                    name = "Invalid destination",
+                    serverUrl = url,
+                    streamKey = "separate-key"
+                )
+            }
+        }
+    }
