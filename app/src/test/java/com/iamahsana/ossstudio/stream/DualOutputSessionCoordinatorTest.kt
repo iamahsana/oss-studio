@@ -9,7 +9,9 @@ class DualOutputSessionCoordinatorTest {
     private class FakePipeline(
         private val prepareResult: Boolean = true,
         private val startResult: Boolean = true,
-        private val throwOnStart: Boolean = false
+        private val throwOnStart: Boolean = false,
+        var throwOnStop: Boolean = false,
+        var throwOnRelease: Boolean = false
     ) : DualOutputSessionCoordinator.OutputPipeline {
         var prepareCalls = 0
         var startCalls = 0
@@ -29,10 +31,12 @@ class DualOutputSessionCoordinatorTest {
 
         override fun stop() {
             stopCalls++
+            if (throwOnStop) error("simulated stop failure")
         }
 
         override fun release() {
             releaseCalls++
+            if (throwOnRelease) error("simulated release failure")
         }
     }
 
@@ -51,7 +55,6 @@ class DualOutputSessionCoordinatorTest {
         assertEquals(1, landscape.startCalls)
         assertEquals(DualOutputSessionCoordinator.State.RUNNING, started[1].state)
     }
-
 
     @Test
     fun preparationFailureStillGetsCleanupForPartiallyAllocatedResources() {
@@ -97,6 +100,51 @@ class DualOutputSessionCoordinatorTest {
         assertEquals(DualOutputSessionCoordinator.State.STOPPED, stopped[1].state)
         assertEquals(1, portrait.stopCalls)
         assertEquals(1, portrait.releaseCalls)
+        assertEquals(1, landscape.stopCalls)
+        assertEquals(1, landscape.releaseCalls)
+    }
+
+    @Test
+    fun stopFailureRetainsOnlyThatOutputsResourcesForRetry() {
+        val portrait = FakePipeline(throwOnStop = true)
+        val landscape = FakePipeline()
+        val coordinator = DualOutputSessionCoordinator(portrait, landscape)
+        coordinator.prepare()
+        coordinator.start()
+
+        val firstStop = coordinator.stop()
+        assertEquals(DualOutputSessionCoordinator.State.FAILED, firstStop[0].state)
+        assertEquals(DualOutputSessionCoordinator.State.STOPPED, firstStop[1].state)
+        assertEquals(0, portrait.releaseCalls)
+        assertEquals(1, landscape.releaseCalls)
+
+        portrait.throwOnStop = false
+        val retry = coordinator.stop()
+        assertEquals(DualOutputSessionCoordinator.State.STOPPED, retry[0].state)
+        assertEquals(2, portrait.stopCalls)
+        assertEquals(1, portrait.releaseCalls)
+        assertEquals(1, landscape.stopCalls)
+    }
+
+    @Test
+    fun releaseFailureRetainsResourcesAndCanBeRetried() {
+        val portrait = FakePipeline(throwOnRelease = true)
+        val landscape = FakePipeline()
+        val coordinator = DualOutputSessionCoordinator(portrait, landscape)
+        coordinator.prepare()
+        coordinator.start()
+
+        val firstStop = coordinator.stop()
+        assertEquals(DualOutputSessionCoordinator.State.FAILED, firstStop[0].state)
+        assertEquals(DualOutputSessionCoordinator.State.STOPPED, firstStop[1].state)
+        assertEquals(1, portrait.stopCalls)
+        assertEquals(1, portrait.releaseCalls)
+
+        portrait.throwOnRelease = false
+        val retry = coordinator.stop()
+        assertEquals(DualOutputSessionCoordinator.State.STOPPED, retry[0].state)
+        assertEquals(2, portrait.stopCalls)
+        assertEquals(2, portrait.releaseCalls)
         assertEquals(1, landscape.stopCalls)
         assertEquals(1, landscape.releaseCalls)
     }
