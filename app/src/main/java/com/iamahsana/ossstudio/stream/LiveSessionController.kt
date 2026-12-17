@@ -40,12 +40,12 @@ class LiveSessionController(
 
     interface RtmpListener {
         fun onConnected()
-        fun onFailure()
+        fun onFailure(detail: String?)
     }
 
     interface ScreenListener {
         fun onReady()
-        fun onFailure()
+        fun onFailure(detail: String?)
     }
 
     @Volatile
@@ -103,9 +103,11 @@ class LiveSessionController(
                     updateLiveState()
                 }
 
-                override fun onFailure() {
+                override fun onFailure(detail: String?) {
                     if (stopping || runtime !== newRuntime) return
-                    failAndCleanup("RTMP connection failed", "RTMP_CONNECT_FAILED")
+                    val message = detail?.takeIf { it.isNotBlank() }
+                        ?: "RTMP connection failed; encoder supplied no further detail"
+                    failAndCleanup(message, "RTMP_CONNECT_FAILED")
                 }
             })
             // Some adapters may report an immediate connection failure from
@@ -120,7 +122,7 @@ class LiveSessionController(
                     updateLiveState()
                 }
 
-                override fun onFailure() {
+                override fun onFailure(detail: String?) {
                     if (stopping || runtime !== newRuntime) return
                     failAndCleanup(
                         "Share Screen source failed to attach",
