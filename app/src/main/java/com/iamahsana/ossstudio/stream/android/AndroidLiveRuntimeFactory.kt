@@ -405,7 +405,7 @@ class AndroidLiveRuntimeFactory(
                         dualPortraitStream != null && dualPortraitFailed,
                         dualLandscapeStream != null && dualLandscapeFailed
                     ).count { it }
-                    if (failed >= dualExpectedOutputs) reportFailureOnce()
+                    if (dualExpectedOutputs > 0 && failed >= dualExpectedOutputs) reportFailureOnce()
                     else log(OssLogLevel.WARN,
                         if (portrait) "dual_portrait_output_failed" else "dual_landscape_output_failed",
                         detail ?: "One orientation failed; the sibling output remains active",
@@ -578,11 +578,11 @@ class AndroidLiveRuntimeFactory(
 
             when {
                 dualPortraitStream != null || dualLandscapeStream != null -> {
-                    dualPortraitStream?.let { output ->
+                    dualPortraitStream?.takeIf { !dualPortraitFailed }?.let { output ->
                         runCatching { output.start(dualPortraitProfile?.endpoint() ?: error("Portrait RTMP route missing")) }
                             .onFailure { dualPortraitFailed = true; log(OssLogLevel.ERROR, "dual_portrait_start_failed", it.message ?: "Portrait output failed", "DUAL_PORTRAIT_START_FAILED", it) }
                     }
-                    dualLandscapeStream?.let { output ->
+                    dualLandscapeStream?.takeIf { !dualLandscapeFailed }?.let { output ->
                         runCatching { output.start(dualLandscapeProfile?.endpoint() ?: error("Landscape RTMP route missing")) }
                             .onFailure { dualLandscapeFailed = true; log(OssLogLevel.ERROR, "dual_landscape_start_failed", it.message ?: "Landscape output failed", "DUAL_LANDSCAPE_START_FAILED", it) }
                     }
