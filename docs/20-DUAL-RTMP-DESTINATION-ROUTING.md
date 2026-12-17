@@ -2,7 +2,7 @@
 
 ## Profile roles
 
-RTMP destination profiles now carry a non-secret routing role:
+RTMP destination profiles carry a non-secret routing role:
 
 - `GENERAL`: legacy/default profile; participates in SINGLE output fan-out.
 - `PORTRAIT`: explicit DUAL LIVE portrait destination.
@@ -16,6 +16,24 @@ DUAL output must resolve exactly one enabled profile for each orientation. Dupli
 
 SINGLE output behavior remains unchanged: all enabled profiles continue to receive the same encoded composition through the existing multi-destination pipeline, regardless of their saved DUAL role.
 
-## Current implementation boundary
+## Current runtime prototype
 
-The profile editor now allows assigning roles, and `DualRtmpDestinationPlan.resolveAssigned` validates the mapping. This is configuration groundwork only. The production LIVE runtime still uses one compositor/encoder path and has not yet been switched to two orientation-specific RTMP sessions. Do not advertise DUAL LIVE as operational until the two encoder pipelines, shared audio fan-out, capture routing, lifecycle coordination, and partial-failure reporting are integrated and device-tested.
+The Android LIVE adapter now contains a first DUAL runtime prototype:
+
+- Creates independent Portrait and Landscape RTMP sessions and GL scene compositors.
+- Fans one mixed PCM audio stream out to the prepared orientation encoders.
+- Routes each encoder to its explicitly assigned RTMP profile.
+- Checks for a compatible hardware AVC encoder pair at the requested output sizes and frame rate before preparing the streams.
+- Isolates a failed output so the sibling output can continue, and waits for all compositor attach attempts before reporting screen readiness.
+- Rejects Share Screen elements in every scene because the dual MediaProjection/GPU fan-out is not yet connected to this runtime.
+
+The capability probe is a static codec capability check only. It does not guarantee simultaneous sustained encoding, acceptable thermals, sufficient memory/GPU headroom, or adequate uplink bandwidth. The Android emulator CI passing is not a substitute for a physical-device soak test.
+
+## Not yet complete / not yet verified
+
+- Share Screen capture is not supported in this DUAL runtime prototype.
+- Per-orientation LIVE status is not yet exposed in the user interface; the current session controller still reports a combined state.
+- The two output pipelines have not yet been validated on a physical Android device. Initial device testing should use 720p30 and two assigned RTMP profiles.
+- Two RTMP ingest endpoints are not the same as adaptive playback. Generic RTMP does not select an orientation-specific rendition per viewer. Platform-native adaptive playback or an OSS distribution server/player must be implemented separately before claiming per-viewer adaptation.
+
+Treat DUAL LIVE as an experimental prototype until physical-device testing confirms both output paths, audio synchronization, partial-failure behavior, cleanup, and sustained performance.
