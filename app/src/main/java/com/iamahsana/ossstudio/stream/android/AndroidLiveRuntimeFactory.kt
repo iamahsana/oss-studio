@@ -17,6 +17,9 @@ import com.iamahsana.ossstudio.scene.source.screen.ShareScreenLayerController
 import com.iamahsana.ossstudio.scene.source.screen.ShareScreenSessionService
 import com.iamahsana.ossstudio.stream.AudioStopStatus
 import com.iamahsana.ossstudio.stream.LiveSessionController
+import com.iamahsana.ossstudio.stream.DualOrientationOutputPlan
+import com.iamahsana.ossstudio.stream.DualRtmpDestinationPlan
+import com.iamahsana.ossstudio.scene.model.Scene
 import com.iamahsana.ossstudio.stream.rtmp.RtmpStreamSession
 import com.iamahsana.ossstudio.stream.rtmp.MultiRtmpStreamSession
 import com.iamahsana.ossstudio.stream.rtmp.RtmpDestinationProfile
@@ -79,6 +82,15 @@ class AndroidLiveRuntimeFactory(
         private var activeProject: SceneProject? = null
         private var activeStreamConfig: RtmpStreamSession.Config = streamConfig
         private var sceneProjectSubscription: AutoCloseable? = null
+        private var dualPortraitStream: RtmpStreamSession? = null
+        private var dualLandscapeStream: RtmpStreamSession? = null
+        private var dualPortraitProfile: RtmpDestinationProfile? = null
+        private var dualLandscapeProfile: RtmpDestinationProfile? = null
+        private var dualPortraitProject: SceneProject? = null
+        private var dualLandscapeProject: SceneProject? = null
+        private var dualPortraitFailed = false
+        private var dualLandscapeFailed = false
+        private var dualExpectedOutputs = 0
 
         override fun prepare(): Boolean {
             checkMainThread()
@@ -87,19 +99,7 @@ class AndroidLiveRuntimeFactory(
                 log(OssLogLevel.ERROR, "scene_project_unavailable", "No active scene project was supplied to the LIVE runtime", "SCENE_PROJECT_UNAVAILABLE")
                 return false
             }
-            // Fail closed until the two independent RootEncoder video pipelines,
-            // per-orientation GL compositors and shared GPU capture are wired here.
-            // In particular, never let the existing MultiStream path send one
-            // orientation to both destinations for a DUAL project.
-            if (project.layoutMode == SceneLayoutMode.DUAL) {
-                log(
-                    OssLogLevel.ERROR,
-                    "dual_live_runtime_not_integrated",
-                    "DUAL layout is saved, but dual LIVE encoders are not yet integrated; use SINGLE output for now",
-                    "DUAL_LIVE_RUNTIME_NOT_INTEGRATED"
-                )
-                return false
-            }
+            if (project.layoutMode == SceneLayoutMode.DUAL) return prepareDual(project)
             val scene = project.scenes.firstOrNull { it.id == project.activeSceneId } ?: project.scenes.firstOrNull()
             if (scene == null) {
                 log(OssLogLevel.ERROR, "scene_unavailable", "Active project has no scene to stream", "SCENE_UNAVAILABLE")
@@ -250,11 +250,200 @@ class AndroidLiveRuntimeFactory(
         }
 
 
+
+        /**
+         * First DUAL prototype: two independent RTMP encoders and GL scene
+         * compositors with one shared audio mixer. Share Screen is rejected
+         * until the shared GPU capture fan-out is integrated.
+         */
+        private fun prepareDual(project: SceneProject): Boolean {
+            val plan = runCatching { DualOrientationOutputPlan.create(project) }.getOrElse { error ->
+                log(OssLogLevel.ERROR, "dual_layout_invalid", error.message ?: "DUAL layouts are incomplete", "DUAL_LAYOUT_INVALID", error)
+                return false
+            }
+            val portraitScene = plan.portraitProject.scenes.firstOrNull { it.id == plan.portraitProject.activeSceneId }
+                ?: plan.portraitProject.scenes.firstOrNull()
+            val landscapeScene = plan.landscapeProject.scenes.firstOrNull { it.id == plan.landscapeProject.activeSceneId }
+                ?: plan.landscapeProject.scenes.firstOrNull()
+            if (portraitScene == null || landscapeScene == null) return false
+
+            fun hasShareScreen(snapshot: SceneProject, scene: Scene): Boolean {
+                val sources = snapshot.sources.associateBy { it.id }
+                return scene.elements.any { element ->
+                    element.visible && sources[element.sourceId]?.let { it.enabled && it.type == SceneSourceType.SHARE_SCREEN } == true
+                }
+            }
+            if (hasShareScreen(plan.portraitProject, portraitScene) || hasShareScreen(plan.landscapeProject, landscapeScene)) {
+                log(OssLogLevel.ERROR, "dual_share_screen_not_supported",
+                    "DUAL prototype currently supports scene compositing without Share Screen; shared GPU capture is pending",
+                    "DUAL_SHARE_SCREEN_NOT_INTEGRATED")
+                return false
+            }
+
+            val routes = try {
+                DualRtmpDestinationPlan.resolveAssigned(RtmpDestinationProfileStore.load(appContext))
+            } catch (error: Exception) {
+                log(OssLogLevel.ERROR, "dual_rtmp_routes_invalid", error.message ?: "Assign Portrait and Landscape RTMP destinations",
+                    "DUAL_RTMP_ROUTES_INVALID", error)
+                return false
+            }
+            activeProject = project
+            dualPortraitProject = plan.portraitProject
+            dualLandscapeProject = plan.landscapeProject
+            dualPortraitProfile = routes.portrait
+            dualLandscapeProfile = routes.landscape
+            sceneProjectSubscription = ActiveSceneProjectRegistry.subscribe { updated ->
+                dispatchMain { onActiveSceneProjectUpdated(updated) }
+            }
+
+            val portraitSize = sceneOutputResolution(portraitScene.canvas)
+            val landscapeSize = sceneOutputResolution(landscapeScene.canvas)
+            val portraitAudio = BufferAudioSource()
+            val landscapeAudio = BufferAudioSource()
+            val portrait = RtmpStreamSession(
+                context = appContext,
+                listener = RtmpStreamSession.Listener { state, detail ->
+                    dispatchMain { onDualRtmpStateChanged(true, state, detail) }
+                },
+                audioSource = portraitAudio
+            )
+            val landscape = RtmpStreamSession(
+                context = appContext,
+                listener = RtmpStreamSession.Listener { state, detail ->
+                    dispatchMain { onDualRtmpStateChanged(false, state, detail) }
+                },
+                audioSource = landscapeAudio
+            )
+            val portraitReady = portrait.prepare(streamConfig.copy(width = portraitSize.width, height = portraitSize.height))
+            if (portraitReady) dualPortraitStream = portrait else runCatching { portrait.release() }
+            val landscapeReady = landscape.prepare(streamConfig.copy(width = landscapeSize.width, height = landscapeSize.height))
+            if (landscapeReady) dualLandscapeStream = landscape else runCatching { landscape.release() }
+            dualPortraitFailed = !portraitReady
+            dualLandscapeFailed = !landscapeReady
+            dualExpectedOutputs = listOf(portraitReady, landscapeReady).count { it }
+            if (dualExpectedOutputs == 0) {
+                log(OssLogLevel.ERROR, "dual_encoder_prepare_failed", "Neither orientation encoder could be prepared",
+                    "DUAL_ENCODER_PREPARE_FAILED")
+                return false
+            }
+
+            val settings = AudioMixerSettingsStore.load(appContext)
+            val audioSources = buildList {
+                if (portraitReady) add(portraitAudio)
+                if (landscapeReady) add(landscapeAudio)
+            }
+            audioMixerSession = OssAudioMixerSession(
+                context = appContext,
+                bufferAudioSource = audioSources.first(),
+                additionalBufferAudioSources = audioSources.drop(1),
+                initialChannelConfigs = arrayOf(settings.microphone, settings.internalAudio),
+                initialLiveMasterGain = settings.liveMasterGain,
+                initialMonitorMasterGain = settings.monitorMasterGain,
+                onCaptureStatus = { snapshot ->
+                    log(if (snapshot.hasAnySource) OssLogLevel.INFO else OssLogLevel.WARN,
+                        "audio_capture_status",
+                        "DUAL audio: mic=${snapshot.microphone.state}, internal=${snapshot.internalAudio.state}",
+                        snapshot.microphone.errorCode ?: snapshot.internalAudio.errorCode)
+                },
+                onFatalError = { error ->
+                    log(OssLogLevel.ERROR, "dual_audio_mixer_failed", "Shared audio mixer failed",
+                        "AUDIO_MIXER_WORKER_FAILED", error)
+                    dispatchMain { reportFailureOnce() }
+                }
+            )
+            AudioMixerControlBus.attach(checkNotNull(audioMixerSession))
+            log(OssLogLevel.INFO, "dual_runtime_prepared",
+                "Independent Portrait and Landscape encoders prepared with shared mixer audio fan-out")
+            return true
+        }
+
+        private fun onDualRtmpStateChanged(
+            portrait: Boolean,
+            state: RtmpStreamSession.State,
+            detail: String?
+        ) {
+            if (released || audioStopRequested.get()) return
+            when (state) {
+                RtmpStreamSession.State.LIVE -> {
+                    rtmpConnected = true
+                    reportConnectedIfReady()
+                }
+                RtmpStreamSession.State.FAILED, RtmpStreamSession.State.STOPPED -> {
+                    if (portrait) dualPortraitFailed = true else dualLandscapeFailed = true
+                    val failed = listOf(
+                        dualPortraitStream != null && dualPortraitFailed,
+                        dualLandscapeStream != null && dualLandscapeFailed
+                    ).count { it }
+                    if (failed >= dualExpectedOutputs) reportFailureOnce()
+                    else log(OssLogLevel.WARN,
+                        if (portrait) "dual_portrait_output_failed" else "dual_landscape_output_failed",
+                        detail ?: "One orientation failed; the sibling output remains active",
+                        "DUAL_OUTPUT_PARTIAL_FAILURE")
+                }
+                else -> Unit
+            }
+        }
+
+        private fun attachDualSceneLayers(listener: LiveSessionController.ScreenListener) {
+            val targets = listOfNotNull(
+                dualPortraitProject?.let { project -> dualPortraitStream?.let { project to it } },
+                dualLandscapeProject?.let { project -> dualLandscapeStream?.let { project to it } }
+            )
+            if (targets.isEmpty()) { listener.onFailure(); return }
+            var pending = targets.size
+            var ready = false
+            var notified = false
+            targets.forEachIndexed { index, target ->
+                val snapshot = target.first
+                val streamSession = target.second
+                val scene = snapshot.scenes.firstOrNull { it.id == snapshot.activeSceneId }
+                    ?: snapshot.scenes.firstOrNull()
+                if (scene == null) {
+                    pending--
+                    if (pending == 0 && !ready && !notified) { notified = true; listener.onFailure() }
+                    return@forEachIndexed
+                }
+                val layer = SceneCanvasLayerController(
+                    context = appContext,
+                    sourceId = "dual-scene-${if (index == 0) "portrait" else "landscape"}-$runtimeId",
+                    glInterface = streamSession.glInterface()
+                )
+                sceneCanvasLayers.add(layer)
+                val size = sceneOutputResolution(scene.canvas)
+                layer.attach(
+                    project = snapshot,
+                    scene = scene,
+                    outputWidth = size.width,
+                    outputHeight = size.height,
+                    hasShareScreen = false,
+                    onReady = {
+                        ready = true
+                        if (!notified) { notified = true; listener.onReady() }
+                    },
+                    onFailure = {
+                        pending--
+                        if (pending == 0 && !ready && !notified) { notified = true; listener.onFailure() }
+                    }
+                )
+            }
+        }
+
         private fun onActiveSceneProjectUpdated(updated: SceneProject?) {
             checkMainThread()
             val current = activeProject ?: return
             if (updated == null || updated.id != current.id) {
                 log(OssLogLevel.WARN, "live_project_switch_ignored", "Changing projects requires stopping and restarting LIVE")
+                return
+            }
+            if (updated.layoutMode == SceneLayoutMode.DUAL && dualPortraitProject != null && dualLandscapeProject != null) {
+                val plan = runCatching { DualOrientationOutputPlan.create(updated) }.getOrNull() ?: return
+                val portraitScene = plan.portraitProject.scenes.firstOrNull { it.id == plan.portraitProject.activeSceneId } ?: return
+                val landscapeScene = plan.landscapeProject.scenes.firstOrNull { it.id == plan.landscapeProject.activeSceneId } ?: return
+                activeProject = updated
+                dualPortraitProject = plan.portraitProject
+                dualLandscapeProject = plan.landscapeProject
+                sceneCanvasLayers.getOrNull(0)?.takeIf { it.state == SceneCanvasLayerController.State.READY }?.update(plan.portraitProject, portraitScene)
+                sceneCanvasLayers.getOrNull(1)?.takeIf { it.state == SceneCanvasLayerController.State.READY }?.update(plan.landscapeProject, landscapeScene)
                 return
             }
             val scene = updated.scenes.firstOrNull { it.id == updated.activeSceneId }
@@ -325,6 +514,17 @@ class AndroidLiveRuntimeFactory(
             audioStopRequested.set(false)
 
             when {
+                dualPortraitStream != null || dualLandscapeStream != null -> {
+                    dualPortraitStream?.let { output ->
+                        runCatching { output.start(dualPortraitProfile?.endpoint() ?: error("Portrait RTMP route missing")) }
+                            .onFailure { dualPortraitFailed = true; log(OssLogLevel.ERROR, "dual_portrait_start_failed", it.message ?: "Portrait output failed", "DUAL_PORTRAIT_START_FAILED", it) }
+                    }
+                    dualLandscapeStream?.let { output ->
+                        runCatching { output.start(dualLandscapeProfile?.endpoint() ?: error("Landscape RTMP route missing")) }
+                            .onFailure { dualLandscapeFailed = true; log(OssLogLevel.ERROR, "dual_landscape_start_failed", it.message ?: "Landscape output failed", "DUAL_LANDSCAPE_START_FAILED", it) }
+                    }
+                    if (dualPortraitFailed && dualLandscapeFailed) { reportFailureOnce(); return }
+                }
                 multiStream != null -> {
                     if (multiStream?.startAll() == 0) reportFailureOnce()
                 }
@@ -406,6 +606,10 @@ class AndroidLiveRuntimeFactory(
 
         override fun attachScreen(listener: LiveSessionController.ScreenListener) {
             checkMainThread()
+            if (dualPortraitStream != null || dualLandscapeStream != null) {
+                attachDualSceneLayers(listener)
+                return
+            }
             val project = activeProject
             if (project == null) {
                 log(OssLogLevel.ERROR, "scene_project_unavailable", "Cannot start LIVE without an active scene project", "SCENE_PROJECT_UNAVAILABLE")
@@ -630,24 +834,22 @@ class AndroidLiveRuntimeFactory(
             checkMainThread()
             screenCheck?.let(mainHandler::removeCallbacks)
             screenCheck = null
-            if (sceneCanvasLayers.size > 1) {
-                val aboveLayer = sceneCanvasLayers.last()
-                aboveLayer.detach()
-                sceneCanvasLayers.removeAt(sceneCanvasLayers.lastIndex)
-            }
+            sceneCanvasLayers.toList().asReversed().forEach { layer -> runCatching { layer.detach() } }
+            sceneCanvasLayers.clear()
             screenLayer?.let {
                 it.detach()
                 screenLayer = null
-            }
-            sceneCanvasLayers.firstOrNull()?.let {
-                it.detach()
-                sceneCanvasLayers.removeAt(0)
             }
         }
 
         override fun stopRtmp() {
             checkMainThread()
-            multiStream?.stopAndRelease() ?: stream?.stop()
+            if (dualPortraitStream != null || dualLandscapeStream != null) {
+                runCatching { dualPortraitStream?.stop() }
+                runCatching { dualLandscapeStream?.stop() }
+            } else {
+                multiStream?.stopAndRelease() ?: stream?.stop()
+            }
         }
 
         override fun stopAudio(completion: (AudioStopStatus) -> Unit) {
@@ -694,6 +896,14 @@ class AndroidLiveRuntimeFactory(
             released = true
             screenCheck?.let(mainHandler::removeCallbacks)
             screenCheck = null
+            runCatching { dualPortraitStream?.release() }
+            runCatching { dualLandscapeStream?.release() }
+            dualPortraitStream = null
+            dualLandscapeStream = null
+            dualPortraitProfile = null
+            dualLandscapeProfile = null
+            dualPortraitProject = null
+            dualLandscapeProject = null
             multiStream?.release()
             multiStream = null
             stream?.release()
