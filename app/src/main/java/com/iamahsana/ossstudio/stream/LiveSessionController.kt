@@ -40,7 +40,7 @@ class LiveSessionController(
 
     interface RtmpListener {
         fun onConnected()
-        fun onFailure(detail: String?)
+        fun onFailure(detail: String? = null)
     }
 
     interface ScreenListener {
