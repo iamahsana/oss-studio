@@ -45,7 +45,7 @@ class LiveSessionController(
 
     interface ScreenListener {
         fun onReady()
-        fun onFailure(detail: String?)
+        fun onFailure(detail: String? = null)
     }
 
     @Volatile
