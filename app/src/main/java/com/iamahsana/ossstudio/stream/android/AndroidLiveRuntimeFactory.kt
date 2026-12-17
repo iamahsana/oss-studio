@@ -637,8 +637,8 @@ class AndroidLiveRuntimeFactory(
                     rtmpConnected = true
                     reportConnectedIfReady()
                 }
-                RtmpStreamSession.State.FAILED -> reportFailureOnce()
-                RtmpStreamSession.State.STOPPED -> if (rtmpConnected) reportFailureOnce()
+                RtmpStreamSession.State.FAILED -> reportFailureOnce(detail)
+                RtmpStreamSession.State.STOPPED -> if (rtmpConnected) reportFailureOnce("RTMP stream disconnected unexpectedly")
                 else -> Unit
             }
         }
@@ -655,16 +655,16 @@ class AndroidLiveRuntimeFactory(
             }
         }
 
-        private fun reportFailureOnce() {
+        private fun reportFailureOnce(detail: String? = null) {
             if (streamFailureReported || audioStopRequested.get()) return
             streamFailureReported = true
             log(
                 OssLogLevel.ERROR,
                 "live_prerequisite_failed",
-                "RTMP connection or OSS audio mixer failed to become ready",
+                detail?.takeIf { it.isNotBlank() } ?: "RTMP connection or OSS audio mixer failed to become ready",
                 "LIVE_PREREQUISITE_FAILED"
             )
-            streamListener?.onFailure()
+            streamListener?.onFailure(detail)
         }
 
         override fun attachScreen(listener: LiveSessionController.ScreenListener) {
