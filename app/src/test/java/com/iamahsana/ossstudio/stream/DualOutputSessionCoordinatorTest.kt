@@ -143,7 +143,7 @@ class DualOutputSessionCoordinatorTest {
         portrait.throwOnRelease = false
         val retry = coordinator.stop()
         assertEquals(DualOutputSessionCoordinator.State.STOPPED, retry[0].state)
-        assertEquals(2, portrait.stopCalls)
+        assertEquals(1, portrait.stopCalls)
         assertEquals(2, portrait.releaseCalls)
         assertEquals(1, landscape.stopCalls)
         assertEquals(1, landscape.releaseCalls)
@@ -175,4 +175,50 @@ class DualOutputSessionCoordinatorTest {
         })
         assertFalse(snapshots.isEmpty())
     }
+    @Test
+    fun staleStartCallbackCannotResurrectStoppedOutput() {
+        var pendingCallback: DualOutputSessionCoordinator.StartCallback? = null
+        val portrait = object : DualOutputSessionCoordinator.OutputPipeline {
+            override fun prepare() = true
+            override fun start(callback: DualOutputSessionCoordinator.StartCallback) {
+                pendingCallback = callback
+            }
+            override fun stop() = Unit
+            override fun release() = Unit
+        }
+        val coordinator = DualOutputSessionCoordinator(portrait, FakePipeline())
+        coordinator.prepare()
+        coordinator.start()
+        coordinator.stop()
+        pendingCallback?.onResult(true, null)
+        assertEquals(DualOutputSessionCoordinator.State.STOPPED, coordinator.snapshots()[0].state)
+    }
+
+    @Test
+    fun concurrentPrepareCallsDoNotPrepareAnOutputTwice() {
+        val enteredPrepare = java.util.concurrent.CountDownLatch(1)
+        val allowPrepareToFinish = java.util.concurrent.CountDownLatch(1)
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val portrait = object : DualOutputSessionCoordinator.OutputPipeline {
+            override fun prepare(): Boolean {
+                calls.incrementAndGet()
+                enteredPrepare.countDown()
+                allowPrepareToFinish.await()
+                return true
+            }
+            override fun start(callback: DualOutputSessionCoordinator.StartCallback) = Unit
+            override fun stop() = Unit
+            override fun release() = Unit
+        }
+        val coordinator = DualOutputSessionCoordinator(portrait, FakePipeline())
+        val first = Thread { coordinator.prepare() }
+        first.start()
+        assertTrue(enteredPrepare.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        coordinator.prepare()
+        allowPrepareToFinish.countDown()
+        first.join(2_000)
+        assertEquals(1, calls.get())
+        assertEquals(DualOutputSessionCoordinator.State.PREPARED, coordinator.snapshots()[0].state)
+    }
+
 }
