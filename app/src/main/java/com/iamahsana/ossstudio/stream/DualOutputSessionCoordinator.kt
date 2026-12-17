@@ -16,7 +16,7 @@ class DualOutputSessionCoordinator(
     private val listener: Listener? = null
 ) {
     enum class Orientation { PORTRAIT, LANDSCAPE }
-    enum class State { NEW, PREPARED, STARTING, RUNNING, FAILED, STOPPED }
+    enum class State { NEW, PREPARING, PREPARED, STARTING, RUNNING, FAILED, STOPPED }
 
     data class OutputSnapshot(
         val orientation: Orientation,
@@ -51,7 +51,8 @@ class DualOutputSessionCoordinator(
         val pipeline: OutputPipeline,
         var state: State = State.NEW,
         var detail: String? = null,
-        var resourcesAllocated: Boolean = false
+        var resourcesAllocated: Boolean = false,
+        var stopCompleted: Boolean = false
     )
 
     private val entries = listOf(
@@ -68,12 +69,19 @@ class DualOutputSessionCoordinator(
      */
     fun prepare(): List<OutputSnapshot> {
         for (entry in entries) {
-            val shouldPrepare = synchronized(this) { entry.state == State.NEW }
+            val shouldPrepare = synchronized(this) {
+                if (entry.state == State.NEW) {
+                    // Claim preparation before leaving the lock so concurrent
+                    // prepare() calls cannot allocate the same pipeline twice.
+                    entry.state = State.PREPARING
+                    entry.resourcesAllocated = true
+                    true
+                } else false
+            }
             if (!shouldPrepare) continue
             // prepare() may allocate a codec/GL/network resource before it
             // reports failure. Retain ownership before calling it so stop()
             // can always attempt teardown of a partially prepared pipeline.
-            synchronized(this) { entry.resourcesAllocated = true }
             val result = runCatching { entry.pipeline.prepare() }
             val next = when {
                 result.isSuccess && result.getOrDefault(false) -> State.PREPARED
@@ -127,19 +135,29 @@ class DualOutputSessionCoordinator(
     fun stop(): List<OutputSnapshot> {
         for (entry in entries) {
             val shouldStop = synchronized(this) {
-                entry.resourcesAllocated && entry.state != State.STOPPED
+                entry.resourcesAllocated &&
+                    entry.state != State.STOPPED && entry.state != State.PREPARING
             }
             if (!shouldStop) continue
 
-            val stopped = runCatching { entry.pipeline.stop() }
-            if (stopped.isFailure) {
-                update(entry, State.FAILED, stopped.exceptionOrNull()?.message ?: "Output stop failed")
-                continue
+            val needsStop = synchronized(this) { !entry.stopCompleted }
+            if (needsStop) {
+                val stopped = runCatching { entry.pipeline.stop() }
+                if (stopped.isFailure) {
+                    update(entry, State.FAILED, stopped.exceptionOrNull()?.message ?: "Output stop failed")
+                    continue
+                }
+                synchronized(this) { entry.stopCompleted = true }
             }
 
+            // If release fails, retain ownership but remember that stop already
+            // succeeded. A retry must release without stopping twice.
             val released = runCatching { entry.pipeline.release() }
             if (released.isSuccess) {
-                synchronized(this) { entry.resourcesAllocated = false }
+                synchronized(this) {
+                    entry.resourcesAllocated = false
+                    entry.stopCompleted = false
+                }
                 update(entry, State.STOPPED, null)
             } else {
                 update(entry, State.FAILED, released.exceptionOrNull()?.message ?: "Output release failed")
