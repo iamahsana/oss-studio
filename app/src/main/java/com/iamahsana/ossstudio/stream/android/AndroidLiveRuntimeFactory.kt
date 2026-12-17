@@ -19,6 +19,7 @@ import com.iamahsana.ossstudio.stream.AudioStopStatus
 import com.iamahsana.ossstudio.stream.LiveSessionController
 import com.iamahsana.ossstudio.stream.DualOrientationOutputPlan
 import com.iamahsana.ossstudio.stream.DualRtmpDestinationPlan
+import com.iamahsana.ossstudio.stream.AndroidDualEncoderCapabilityProbe
 import com.iamahsana.ossstudio.scene.model.Scene
 import com.iamahsana.ossstudio.stream.rtmp.RtmpStreamSession
 import com.iamahsana.ossstudio.stream.rtmp.MultiRtmpStreamSession
@@ -269,13 +270,17 @@ class AndroidLiveRuntimeFactory(
                 ?: plan.landscapeProject.scenes.firstOrNull()
             if (portraitScene == null || landscapeScene == null) return false
 
-            fun hasShareScreen(snapshot: SceneProject, scene: Scene): Boolean {
+            fun hasShareScreen(snapshot: SceneProject): Boolean {
                 val sources = snapshot.sources.associateBy { it.id }
-                return scene.elements.any { element ->
-                    element.visible && sources[element.sourceId]?.let { it.enabled && it.type == SceneSourceType.SHARE_SCREEN } == true
+                return snapshot.scenes.any { scene ->
+                    scene.elements.any { element ->
+                        element.visible && sources[element.sourceId]?.let {
+                            it.enabled && it.type == SceneSourceType.SHARE_SCREEN
+                        } == true
+                    }
                 }
             }
-            if (hasShareScreen(plan.portraitProject, portraitScene) || hasShareScreen(plan.landscapeProject, landscapeScene)) {
+            if (hasShareScreen(plan.portraitProject) || hasShareScreen(plan.landscapeProject)) {
                 log(OssLogLevel.ERROR, "dual_share_screen_not_supported",
                     "DUAL prototype currently supports scene compositing without Share Screen; shared GPU capture is pending",
                     "DUAL_SHARE_SCREEN_NOT_INTEGRATED")
@@ -300,6 +305,30 @@ class AndroidLiveRuntimeFactory(
 
             val portraitSize = sceneOutputResolution(portraitScene.canvas)
             val landscapeSize = sceneOutputResolution(landscapeScene.canvas)
+            val capability = runCatching {
+                AndroidDualEncoderCapabilityProbe.probe(
+                    AndroidDualEncoderCapabilityProbe.Request(
+                        portraitWidth = portraitSize.width,
+                        portraitHeight = portraitSize.height,
+                        landscapeWidth = landscapeSize.width,
+                        landscapeHeight = landscapeSize.height,
+                        fps = streamConfig.fps
+                    )
+                )
+            }.getOrElse { error ->
+                log(OssLogLevel.ERROR, "dual_encoder_probe_failed",
+                    error.message ?: "Unable to inspect AVC encoder capabilities",
+                    "DUAL_ENCODER_CAPABILITY_PROBE_FAILED", error)
+                return false
+            }
+            if (!capability.capabilityPairFound) {
+                log(OssLogLevel.ERROR, "dual_encoder_pair_unsupported",
+                    "No compatible pair of hardware AVC encoders supports both orientation output sizes at the requested frame rate",
+                    "DUAL_ENCODER_PAIR_UNSUPPORTED")
+                return false
+            }
+            log(OssLogLevel.INFO, "dual_encoder_pair_available",
+                "Hardware AVC capability pair found for both orientation sizes at ${streamConfig.fps} fps; sustained performance is not guaranteed")
             val portraitAudio = BufferAudioSource()
             val landscapeAudio = BufferAudioSource()
             val portrait = RtmpStreamSession(
@@ -388,29 +417,49 @@ class AndroidLiveRuntimeFactory(
 
         private fun attachDualSceneLayers(listener: LiveSessionController.ScreenListener) {
             val targets = listOfNotNull(
-                dualPortraitProject?.let { project -> dualPortraitStream?.let { Triple(project, it, true) } },
-                dualLandscapeProject?.let { project -> dualLandscapeStream?.let { Triple(project, it, false) } }
+                dualPortraitProject?.takeIf { !dualPortraitFailed }?.let { project ->
+                    dualPortraitStream?.let { Triple(project, it, true) }
+                },
+                dualLandscapeProject?.takeIf { !dualLandscapeFailed }?.let { project ->
+                    dualLandscapeStream?.let { Triple(project, it, false) }
+                }
             )
             if (targets.isEmpty()) { listener.onFailure(); return }
             var pending = targets.size
-            var ready = false
+            var readyCount = 0
             var notified = false
-            targets.forEachIndexed { index, target ->
+            fun finishOne(success: Boolean) {
+                if (notified) return
+                if (success) readyCount++
+                pending--
+                if (pending == 0) {
+                    notified = true
+                    if (readyCount > 0) listener.onReady() else listener.onFailure()
+                }
+            }
+            targets.forEach { target ->
                 val snapshot = target.first
                 val streamSession = target.second
                 val isPortrait = target.third
                 val scene = snapshot.scenes.firstOrNull { it.id == snapshot.activeSceneId }
                     ?: snapshot.scenes.firstOrNull()
                 if (scene == null) {
-                    pending--
-                    if (pending == 0 && !ready && !notified) { notified = true; listener.onFailure() }
-                    return@forEachIndexed
+                    finishOne(false)
+                    return@forEach
                 }
-                val layer = SceneCanvasLayerController(
-                    context = appContext,
-                    sourceId = "dual-scene-${if (isPortrait) "portrait" else "landscape"}-$runtimeId",
-                    glInterface = streamSession.glInterface()
-                )
+                val layer = runCatching {
+                    SceneCanvasLayerController(
+                        context = appContext,
+                        sourceId = "dual-scene-${if (isPortrait) "portrait" else "landscape"}-$runtimeId",
+                        glInterface = streamSession.glInterface()
+                    )
+                }.getOrElse { error ->
+                    log(OssLogLevel.ERROR, "dual_scene_layer_create_failed",
+                        error.message ?: "Unable to create orientation compositor",
+                        "DUAL_SCENE_LAYER_CREATE_FAILED", error)
+                    finishOne(false)
+                    return@forEach
+                }
                 if (isPortrait) dualPortraitSceneLayer = layer else dualLandscapeSceneLayer = layer
                 sceneCanvasLayers.add(layer)
                 val size = sceneOutputResolution(scene.canvas)
@@ -420,14 +469,8 @@ class AndroidLiveRuntimeFactory(
                     outputWidth = size.width,
                     outputHeight = size.height,
                     hasShareScreen = false,
-                    onReady = {
-                        ready = true
-                        if (!notified) { notified = true; listener.onReady() }
-                    },
-                    onFailure = {
-                        pending--
-                        if (pending == 0 && !ready && !notified) { notified = true; listener.onFailure() }
-                    }
+                    onReady = { dispatchMain { finishOne(true) } },
+                    onFailure = { dispatchMain { finishOne(false) } }
                 )
             }
         }
@@ -441,6 +484,22 @@ class AndroidLiveRuntimeFactory(
             }
             if (updated.layoutMode == SceneLayoutMode.DUAL && dualPortraitProject != null && dualLandscapeProject != null) {
                 val plan = runCatching { DualOrientationOutputPlan.create(updated) }.getOrNull() ?: return
+                fun containsShareScreen(snapshot: SceneProject): Boolean {
+                    val sources = snapshot.sources.associateBy { it.id }
+                    return snapshot.scenes.any { scene ->
+                        scene.elements.any { element ->
+                            element.visible && sources[element.sourceId]?.let {
+                                it.enabled && it.type == SceneSourceType.SHARE_SCREEN
+                            } == true
+                        }
+                    }
+                }
+                if (containsShareScreen(plan.portraitProject) || containsShareScreen(plan.landscapeProject)) {
+                    log(OssLogLevel.WARN, "dual_scene_update_rejected",
+                        "Share Screen is not supported in the current DUAL runtime; the previous live scene remains active",
+                        "DUAL_SHARE_SCREEN_NOT_INTEGRATED")
+                    return
+                }
                 val portraitScene = plan.portraitProject.scenes.firstOrNull { it.id == plan.portraitProject.activeSceneId } ?: return
                 val landscapeScene = plan.landscapeProject.scenes.firstOrNull { it.id == plan.landscapeProject.activeSceneId } ?: return
                 activeProject = updated
