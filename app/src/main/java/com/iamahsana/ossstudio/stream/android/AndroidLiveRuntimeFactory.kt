@@ -88,6 +88,8 @@ class AndroidLiveRuntimeFactory(
         private var dualLandscapeProfile: RtmpDestinationProfile? = null
         private var dualPortraitProject: SceneProject? = null
         private var dualLandscapeProject: SceneProject? = null
+        private var dualPortraitSceneLayer: SceneCanvasLayerController? = null
+        private var dualLandscapeSceneLayer: SceneCanvasLayerController? = null
         private var dualPortraitFailed = false
         private var dualLandscapeFailed = false
         private var dualExpectedOutputs = 0
@@ -386,8 +388,8 @@ class AndroidLiveRuntimeFactory(
 
         private fun attachDualSceneLayers(listener: LiveSessionController.ScreenListener) {
             val targets = listOfNotNull(
-                dualPortraitProject?.let { project -> dualPortraitStream?.let { project to it } },
-                dualLandscapeProject?.let { project -> dualLandscapeStream?.let { project to it } }
+                dualPortraitProject?.let { project -> dualPortraitStream?.let { Triple(project, it, true) } },
+                dualLandscapeProject?.let { project -> dualLandscapeStream?.let { Triple(project, it, false) } }
             )
             if (targets.isEmpty()) { listener.onFailure(); return }
             var pending = targets.size
@@ -396,6 +398,7 @@ class AndroidLiveRuntimeFactory(
             targets.forEachIndexed { index, target ->
                 val snapshot = target.first
                 val streamSession = target.second
+                val isPortrait = target.third
                 val scene = snapshot.scenes.firstOrNull { it.id == snapshot.activeSceneId }
                     ?: snapshot.scenes.firstOrNull()
                 if (scene == null) {
@@ -405,9 +408,10 @@ class AndroidLiveRuntimeFactory(
                 }
                 val layer = SceneCanvasLayerController(
                     context = appContext,
-                    sourceId = "dual-scene-${if (index == 0) "portrait" else "landscape"}-$runtimeId",
+                    sourceId = "dual-scene-${if (isPortrait) "portrait" else "landscape"}-$runtimeId",
                     glInterface = streamSession.glInterface()
                 )
+                if (isPortrait) dualPortraitSceneLayer = layer else dualLandscapeSceneLayer = layer
                 sceneCanvasLayers.add(layer)
                 val size = sceneOutputResolution(scene.canvas)
                 layer.attach(
@@ -442,8 +446,8 @@ class AndroidLiveRuntimeFactory(
                 activeProject = updated
                 dualPortraitProject = plan.portraitProject
                 dualLandscapeProject = plan.landscapeProject
-                sceneCanvasLayers.getOrNull(0)?.takeIf { it.state == SceneCanvasLayerController.State.READY }?.update(plan.portraitProject, portraitScene)
-                sceneCanvasLayers.getOrNull(1)?.takeIf { it.state == SceneCanvasLayerController.State.READY }?.update(plan.landscapeProject, landscapeScene)
+                dualPortraitSceneLayer?.takeIf { it.state == SceneCanvasLayerController.State.READY }?.update(plan.portraitProject, portraitScene)
+                dualLandscapeSceneLayer?.takeIf { it.state == SceneCanvasLayerController.State.READY }?.update(plan.landscapeProject, landscapeScene)
                 return
             }
             val scene = updated.scenes.firstOrNull { it.id == updated.activeSceneId }
@@ -836,6 +840,8 @@ class AndroidLiveRuntimeFactory(
             screenCheck = null
             sceneCanvasLayers.toList().asReversed().forEach { layer -> runCatching { layer.detach() } }
             sceneCanvasLayers.clear()
+            dualPortraitSceneLayer = null
+            dualLandscapeSceneLayer = null
             screenLayer?.let {
                 it.detach()
                 screenLayer = null
