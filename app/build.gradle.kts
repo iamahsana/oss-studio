@@ -45,6 +45,11 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            // Keep CI/debug installs separate from an existing release or older debug install.
+            applicationIdSuffix = ".diagnostic"
+            versionNameSuffix = "-diagnostic"
+        }
         getByName("release") {
             isMinifyEnabled = false
             if (ossReleaseSigningConfigured) {
