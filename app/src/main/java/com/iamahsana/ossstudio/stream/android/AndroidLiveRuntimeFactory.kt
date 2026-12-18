@@ -151,7 +151,10 @@ class AndroidLiveRuntimeFactory(
                                     }
                                     MultiRtmpStreamSession.State.FAILED -> {
                                         if (destinations.none { it.state == MultiRtmpStreamSession.DestinationState.CONNECTED }) {
-                                            reportFailureOnce()
+                                            val failures = destinations
+                                                .filter { it.state == MultiRtmpStreamSession.DestinationState.FAILED || it.state == MultiRtmpStreamSession.DestinationState.AUTH_ERROR }
+                                                .mapNotNull { destination -> destination.detail?.let { destination.name + ": " + it } }
+                                            reportFailureOnce(failures.joinToString("; ").ifBlank { "All RTMP destinations failed; no encoder detail was returned" })
                                         }
                                     }
                                     MultiRtmpStreamSession.State.STOPPED -> {
