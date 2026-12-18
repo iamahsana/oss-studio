@@ -84,9 +84,9 @@ class MultiRtmpStreamSession(
             override fun onConnectionStarted(url: String) = updateDestination(index, DestinationState.CONNECTING)
             override fun onConnectionSuccess() = updateDestination(index, DestinationState.CONNECTED)
             override fun onConnectionFailed(reason: String) =
-                updateDestination(index, DestinationState.FAILED, "Koneksi gagal")
+                updateDestination(index, DestinationState.FAILED, sanitizeFailureDetail(reason, enabledProfiles[index].endpoint()))
             override fun onDisconnect() = updateDestination(index, DestinationState.DISCONNECTED)
-            override fun onAuthError() = updateDestination(index, DestinationState.AUTH_ERROR, "Autentikasi ditolak")
+            override fun onAuthError() = updateDestination(index, DestinationState.AUTH_ERROR, "RTMP server rejected authentication; check the stream key and destination settings")
             override fun onAuthSuccess() = log(OssLogLevel.INFO, "destination_auth_success", "RTMP destination authenticated", enabledProfiles[index].id)
         }
     }
@@ -158,7 +158,7 @@ class MultiRtmpStreamSession(
                 stream.startStream(MultiType.RTMP, index, profile.endpoint())
                 attempted++
             }.onFailure {
-                updateDestination(index, DestinationState.FAILED, "Tidak dapat memulai koneksi")
+                updateDestination(index, DestinationState.FAILED, sanitizeFailureDetail(it.message ?: "Unable to start RTMP connection", profile.endpoint()))
             }
         }
         if (attempted == 0) {
@@ -207,6 +207,12 @@ class MultiRtmpStreamSession(
         log(OssLogLevel.ERROR, "multi_stream_prepare_failed", detail, errorCode = "MULTI_RTMP_PREPARE_FAILED")
         notifyState()
         return false
+    }
+
+    private fun sanitizeFailureDetail(message: String, endpoint: String): String {
+        var safe = message.replace(endpoint, "[RTMP endpoint hidden]", ignoreCase = true)
+        safe = safe.replace(Regex("(?i)rtmps?://\\S+"), "[RTMP endpoint hidden]")
+        return safe.trim().take(240).ifBlank { "RTMP connection failed without encoder details" }
     }
 
     private fun updateDestination(index: Int, next: DestinationState, detail: String? = null) {

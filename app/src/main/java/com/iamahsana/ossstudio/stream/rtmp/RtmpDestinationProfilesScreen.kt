@@ -3,6 +3,7 @@ package com.iamahsana.ossstudio.stream.rtmp
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -79,6 +82,45 @@ fun RtmpDestinationProfilesScreen(context: Context) {
                         )
                     }
                     Text(profile.serverUrl, style = MaterialTheme.typography.bodySmall)
+                    var roleMenuExpanded by remember(profile.id) { mutableStateOf(false) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Rute DUAL LIVE", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Box {
+                            OutlinedButton(onClick = { roleMenuExpanded = true }, enabled = storeError == null) {
+                                Text(
+                                    when (profile.role) {
+                                        RtmpDestinationRole.GENERAL -> "Umum / SINGLE"
+                                        RtmpDestinationRole.PORTRAIT -> "Portrait"
+                                        RtmpDestinationRole.LANDSCAPE -> "Landscape"
+                                    }
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = roleMenuExpanded,
+                                onDismissRequest = { roleMenuExpanded = false }
+                            ) {
+                                RtmpDestinationRole.entries.forEach { role ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                when (role) {
+                                                    RtmpDestinationRole.GENERAL -> "Umum / SINGLE"
+                                                    RtmpDestinationRole.PORTRAIT -> "Portrait"
+                                                    RtmpDestinationRole.LANDSCAPE -> "Landscape"
+                                                }
+                                            )
+                                        },
+                                        onClick = {
+                                            saveProfiles(profiles.map {
+                                                if (it.id == profile.id) it.copy(role = role) else it
+                                            })
+                                            roleMenuExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (profile.enabled) "Aktif" else "Dinonaktifkan", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
                         TextButton(enabled = storeError == null, onClick = { pendingDelete = profile }) { Text("Hapus") }
@@ -87,7 +129,7 @@ fun RtmpDestinationProfilesScreen(context: Context) {
             }
         }
         Text(
-            "Saat LIVE dimulai, semua profil aktif digunakan. Lebih dari satu tujuan memakai encoder bersama; kegagalan satu tujuan tidak otomatis memutus tujuan lain.",
+            "Mode SINGLE tetap mengirim komposisi yang sama ke semua tujuan aktif. Untuk DUAL LIVE, tetapkan tepat satu profil Portrait dan satu profil Landscape; profil Umum tidak dipakai pada DUAL.",
             style = MaterialTheme.typography.bodySmall
         )
     }

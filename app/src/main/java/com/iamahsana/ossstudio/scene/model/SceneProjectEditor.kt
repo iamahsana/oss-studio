@@ -5,6 +5,150 @@ package com.iamahsana.ossstudio.scene.model
  * Every operation returns a new validated project and advances its update timestamp.
  */
 object SceneProjectEditor {
+    /**
+     * Returns an editor-safe project view with the requested layout promoted into
+     * the existing primary scene fields, so all legacy editor operations target it.
+     */
+    fun projectForOrientation(
+        project: SceneProject,
+        sceneId: String,
+        orientation: CanvasOrientation
+    ): SceneProject {
+        val scene = project.scenes.firstOrNull { it.id == sceneId }
+            ?: throw IllegalArgumentException("Scene does not exist")
+        val layout = scene.layoutFor(orientation)
+            ?: throw IllegalArgumentException("Requested orientation layout does not exist")
+        if (orientation == scene.canvas.orientation) return project
+        val originalPrimary = SceneLayoutVariant(
+            canvas = scene.canvas,
+            backgroundArgb = scene.backgroundArgb,
+            elements = scene.elements
+        )
+        val promoted = scene.copy(
+            canvas = layout.canvas,
+            backgroundArgb = layout.backgroundArgb,
+            elements = layout.elements,
+            alternateLayout = originalPrimary
+        )
+        return project.copy(scenes = project.scenes.map { if (it.id == sceneId) promoted else it })
+    }
+
+    /**
+     * Restores the canonical primary/alternate slots after editing a promoted view.
+     * Project metadata, source changes, and other scene edits are retained.
+     */
+    fun restoreOrientationEdit(
+        originalProject: SceneProject,
+        editedProject: SceneProject,
+        sceneId: String,
+        orientation: CanvasOrientation
+    ): SceneProject {
+        val originalScene = originalProject.scenes.firstOrNull { it.id == sceneId }
+            ?: throw IllegalArgumentException("Original scene does not exist")
+        if (orientation == originalScene.canvas.orientation) return editedProject
+        require(originalScene.alternateLayout?.canvas?.orientation == orientation) {
+            "Requested orientation layout does not exist in the original project"
+        }
+        val editedScene = editedProject.scenes.firstOrNull { it.id == sceneId }
+            ?: throw IllegalArgumentException("Edited scene does not exist")
+        val restoredPrimary = editedScene.alternateLayout
+            ?: throw IllegalArgumentException("Promoted project lost the original primary layout")
+        val restored = editedScene.copy(
+            canvas = restoredPrimary.canvas,
+            backgroundArgb = restoredPrimary.backgroundArgb,
+            elements = restoredPrimary.elements,
+            alternateLayout = SceneLayoutVariant(
+                canvas = editedScene.canvas,
+                backgroundArgb = editedScene.backgroundArgb,
+                elements = editedScene.elements
+            )
+        )
+        return editedProject.copy(scenes = editedProject.scenes.map { if (it.id == sceneId) restored else it })
+    }
+
+    /**
+     * Creates the opposite-orientation layout once, using a uniform contain fit.
+     * Existing element IDs, sources, visibility, crop, opacity and layer order are retained.
+     */
+    fun createAlternateLayout(
+        project: SceneProject,
+        sceneId: String,
+        nowEpochMillis: Long
+    ): SceneProject {
+        val sceneIndex = project.scenes.indexOfFirst { it.id == sceneId }
+        require(sceneIndex >= 0) { "Scene does not exist" }
+        val scene = project.scenes[sceneIndex]
+        require(scene.alternateLayout == null) { "Alternate layout already exists" }
+        val targetCanvas = when (scene.canvas.orientation) {
+            CanvasOrientation.PORTRAIT -> CanvasSize.DEFAULT_LANDSCAPE
+            CanvasOrientation.LANDSCAPE -> CanvasSize.DEFAULT_PORTRAIT
+        }
+        val scale = minOf(
+            targetCanvas.width.toFloat() / scene.canvas.width,
+            targetCanvas.height.toFloat() / scene.canvas.height
+        )
+        val offsetX = (targetCanvas.width - scene.canvas.width * scale) / 2f
+        val offsetY = (targetCanvas.height - scene.canvas.height * scale) / 2f
+        val fittedElements = scene.elements.map { element ->
+            val transform = element.transform
+            element.copy(transform = transform.copy(
+                x = transform.x * scale + offsetX,
+                y = transform.y * scale + offsetY,
+                width = transform.width * scale,
+                height = transform.height * scale
+            ))
+        }
+        val alternate = SceneLayoutVariant(
+            canvas = targetCanvas,
+            backgroundArgb = scene.backgroundArgb,
+            elements = fittedElements
+        )
+        val updatedScene = scene.copy(alternateLayout = alternate)
+        return project.copy(
+            scenes = project.scenes.toMutableList().also { it[sceneIndex] = updatedScene },
+            updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
+        )
+    }
+
+    /** Applies an edit only to the requested orientation; missing variants are never guessed. */
+    fun updateLayout(
+        project: SceneProject,
+        sceneId: String,
+        orientation: CanvasOrientation,
+        nowEpochMillis: Long,
+        transform: (SceneLayoutVariant) -> SceneLayoutVariant
+    ): SceneProject {
+        val sceneIndex = project.scenes.indexOfFirst { it.id == sceneId }
+        require(sceneIndex >= 0) { "Scene does not exist" }
+        val scene = project.scenes[sceneIndex]
+        val current = scene.layoutFor(orientation)
+            ?: throw IllegalArgumentException("Requested orientation layout does not exist")
+        val updated = transform(current)
+        require(updated.canvas.orientation == orientation) {
+            "Layout edits cannot change the selected orientation"
+        }
+        val updatedScene = scene.withLayout(updated)
+        return project.copy(
+            scenes = project.scenes.toMutableList().also { it[sceneIndex] = updatedScene },
+            updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
+        )
+    }
+
+    fun setLayoutMode(
+        project: SceneProject,
+        mode: SceneLayoutMode,
+        nowEpochMillis: Long
+    ): SceneProject {
+        if (mode == SceneLayoutMode.DUAL) {
+            require(project.scenes.isNotEmpty() && project.scenes.all { it.alternateLayout != null }) {
+                "Create the alternate layout for every scene before enabling dual output"
+            }
+        }
+        return project.copy(
+            layoutMode = mode,
+            updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
+        )
+    }
     fun addScene(project: SceneProject, scene: Scene, nowEpochMillis: Long): SceneProject {
         require(scene.projectId == project.id) { "Scene belongs to another project" }
         require(project.scenes.none { it.id == scene.id }) { "Scene ID already exists" }
@@ -81,8 +225,9 @@ object SceneProjectEditor {
             ?: throw IllegalArgumentException("Element does not exist")
         val nextZ = (scene.elements.maxOfOrNull { it.zIndex } ?: -1) + 1
         val transform = original.transform
+        val duplicateId = java.util.UUID.randomUUID().toString()
         val duplicate = original.copy(
-            id = java.util.UUID.randomUUID().toString(),
+            id = duplicateId,
             transform = transform.copy(
                 x = (transform.x + 24f).coerceAtMost((scene.canvas.width - transform.width).coerceAtLeast(0f)),
                 y = (transform.y + 24f).coerceAtMost((scene.canvas.height - transform.height).coerceAtLeast(0f))
@@ -92,9 +237,25 @@ object SceneProjectEditor {
             zIndex = nextZ,
             groupId = null
         )
+        val alternate = scene.alternateLayout?.let { layout ->
+            val alternateOriginal = layout.elements.first { it.id == elementId }
+            val alternateTransform = alternateOriginal.transform
+            val alternateDuplicate = alternateOriginal.copy(
+                id = duplicateId,
+                transform = alternateTransform.copy(
+                    x = (alternateTransform.x + 24f).coerceAtMost((layout.canvas.width - alternateTransform.width).coerceAtLeast(0f)),
+                    y = (alternateTransform.y + 24f).coerceAtMost((layout.canvas.height - alternateTransform.height).coerceAtLeast(0f))
+                ),
+                visible = true,
+                locked = false,
+                zIndex = (layout.elements.maxOfOrNull { it.zIndex } ?: -1) + 1,
+                groupId = null
+            )
+            layout.copy(elements = layout.elements + alternateDuplicate)
+        }
         return project.copy(
             scenes = project.scenes.toMutableList().also {
-                it[sceneIndex] = scene.copy(elements = scene.elements + duplicate)
+                it[sceneIndex] = scene.copy(elements = scene.elements + duplicate, alternateLayout = alternate)
             },
             updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
         )
@@ -113,9 +274,14 @@ object SceneProjectEditor {
         val remaining = scene.elements.filterNot { it.id == elementId }
             .sortedBy { it.zIndex }
             .mapIndexed { index, element -> element.copy(zIndex = index) }
+        val alternate = scene.alternateLayout?.let { layout ->
+            layout.copy(elements = layout.elements.filterNot { it.id == elementId }
+                .sortedBy { it.zIndex }
+                .mapIndexed { index, element -> element.copy(zIndex = index) })
+        }
         return project.copy(
             scenes = project.scenes.toMutableList().also {
-                it[sceneIndex] = scene.copy(elements = remaining)
+                it[sceneIndex] = scene.copy(elements = remaining, alternateLayout = alternate)
             },
             updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
         )
@@ -221,8 +387,29 @@ object SceneProjectEditor {
         require(sceneIndex >= 0) { "Scene does not exist" }
         val scene = project.scenes[sceneIndex]
         val nextZ = (scene.elements.maxOfOrNull { it.zIndex } ?: -1) + 1
+        val added = SceneElement(sourceId = sourceId, zIndex = nextZ)
+        val alternate = scene.alternateLayout?.let { layout ->
+            val scale = minOf(
+                layout.canvas.width.toFloat() / scene.canvas.width,
+                layout.canvas.height.toFloat() / scene.canvas.height
+            )
+            val offsetX = (layout.canvas.width - scene.canvas.width * scale) / 2f
+            val offsetY = (layout.canvas.height - scene.canvas.height * scale) / 2f
+            val transform = added.transform
+            val mapped = added.copy(
+                transform = transform.copy(
+                    x = transform.x * scale + offsetX,
+                    y = transform.y * scale + offsetY,
+                    width = transform.width * scale,
+                    height = transform.height * scale
+                ),
+                zIndex = (layout.elements.maxOfOrNull { it.zIndex } ?: -1) + 1
+            )
+            layout.copy(elements = layout.elements + mapped)
+        }
         val updatedScene = scene.copy(
-            elements = scene.elements + SceneElement(sourceId = sourceId, zIndex = nextZ)
+            elements = scene.elements + added,
+            alternateLayout = alternate
         )
         return project.copy(
             scenes = project.scenes.toMutableList().also { it[sceneIndex] = updatedScene },
@@ -247,10 +434,49 @@ object SceneProjectEditor {
         val moved = ordered.removeAt(fromIndex)
         ordered.add(targetIndex, moved)
         val normalized = ordered.mapIndexed { index, element -> element.copy(zIndex = index) }
+        val alternate = scene.alternateLayout?.let { layout ->
+            val alternateOrdered = layout.elements.sortedBy { it.zIndex }.toMutableList()
+            val alternateFrom = alternateOrdered.indexOfFirst { it.id == elementId }
+            require(alternateFrom >= 0) { "Alternate layout element does not exist" }
+            val alternateMoved = alternateOrdered.removeAt(alternateFrom)
+            alternateOrdered.add(targetIndex.coerceIn(0, alternateOrdered.size), alternateMoved)
+            layout.copy(elements = alternateOrdered.mapIndexed { index, element -> element.copy(zIndex = index) })
+        }
         return project.copy(
             scenes = project.scenes.toMutableList().also {
-                it[sceneIndex] = scene.copy(elements = normalized)
+                it[sceneIndex] = scene.copy(elements = normalized, alternateLayout = alternate)
             },
+            updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
+        )
+    }
+
+    fun moveElementInLayout(
+        project: SceneProject,
+        sceneId: String,
+        elementId: String,
+        targetIndex: Int,
+        orientation: CanvasOrientation,
+        nowEpochMillis: Long
+    ): SceneProject {
+        val sceneIndex = project.scenes.indexOfFirst { it.id == sceneId }
+        require(sceneIndex >= 0) { "Scene does not exist" }
+        val scene = project.scenes[sceneIndex]
+        val layout = scene.layoutFor(orientation)
+            ?: throw IllegalArgumentException("Requested orientation layout does not exist")
+        val ordered = layout.elements.sortedBy { it.zIndex }.toMutableList()
+        val fromIndex = ordered.indexOfFirst { it.id == elementId }
+        require(fromIndex >= 0) { "Element does not exist" }
+        require(targetIndex in ordered.indices) { "Target layer index is out of bounds" }
+        val moved = ordered.removeAt(fromIndex)
+        ordered.add(targetIndex, moved)
+        val normalized = ordered.mapIndexed { index, element -> element.copy(zIndex = index) }
+        val updatedScene = if (orientation == scene.canvas.orientation) {
+            scene.copy(elements = normalized)
+        } else {
+            scene.withLayout(layout.copy(elements = normalized))
+        }
+        return project.copy(
+            scenes = project.scenes.toMutableList().also { it[sceneIndex] = updatedScene },
             updatedAtEpochMillis = nextTimestamp(project, nowEpochMillis)
         )
     }
@@ -449,7 +675,13 @@ object SceneProjectEditor {
             it.id in removedAssetIds && it.id !in stillUsedAssetIds
         }
         val updatedScenes = project.scenes.map { scene ->
-            scene.copy(elements = scene.elements.filterNot { it.sourceId == sourceId })
+            val remaining = scene.elements.filterNot { it.sourceId == sourceId }
+                .sortedBy { it.zIndex }.mapIndexed { index, element -> element.copy(zIndex = index) }
+            val alternate = scene.alternateLayout?.let { layout ->
+                layout.copy(elements = layout.elements.filterNot { it.sourceId == sourceId }
+                    .sortedBy { it.zIndex }.mapIndexed { index, element -> element.copy(zIndex = index) })
+            }
+            scene.copy(elements = remaining, alternateLayout = alternate)
         }
         return project.copy(
             sources = remainingSources,

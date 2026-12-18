@@ -62,6 +62,7 @@ class RtmpStreamSession(
         audioSource
     )
     private val operationId = UUID.randomUUID().toString()
+    private var activeEndpoint: String? = null
 
     @Volatile
     var state: State = State.NEW
@@ -152,6 +153,7 @@ class RtmpStreamSession(
             "Stream session must be prepared before start; current state=$state"
         }
         state = State.CONNECTING
+        activeEndpoint = endpoint
         notifyState()
         log(OssLogLevel.INFO, "stream_start_requested", "RTMP stream start requested; endpoint redacted")
         try {
@@ -261,8 +263,24 @@ class RtmpStreamSession(
 
     private fun fail(code: String, message: String, error: Throwable? = null) {
         state = State.FAILED
-        log(OssLogLevel.ERROR, "session_failed", message, code, error)
-        notifyState(message)
+        val safeMessage = sanitizeFailureDetail(message)
+        log(OssLogLevel.ERROR, "session_failed", safeMessage, code, error)
+        notifyState(safeMessage)
+    }
+
+    /**
+     * Keep RootEncoder's actionable failure reason while redacting the RTMP
+     * endpoint and stream key from UI diagnostics and structured logs.
+     */
+    private fun sanitizeFailureDetail(message: String): String {
+        var safe = message
+        activeEndpoint?.let { endpoint ->
+            safe = safe.replace(endpoint, "[RTMP endpoint hidden]", ignoreCase = true)
+            val key = endpoint.substringAfterLast('/').substringBefore('?')
+            if (key.length >= 6) safe = safe.replace(key, "[stream key hidden]", ignoreCase = true)
+        }
+        safe = safe.replace(Regex("(?i)rtmps?://\\S+"), "[RTMP endpoint hidden]")
+        return safe.trim().take(240).ifBlank { "RTMP connection failed; no detail provided" }
     }
 
     private fun notifyState(detail: String? = null) {

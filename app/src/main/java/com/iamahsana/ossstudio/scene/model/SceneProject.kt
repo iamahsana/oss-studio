@@ -4,6 +4,23 @@ import java.util.UUID
 
 enum class CanvasOrientation { PORTRAIT, LANDSCAPE }
 
+enum class SceneLayoutMode { SINGLE, DUAL }
+
+data class SceneLayoutVariant(
+    val canvas: CanvasSize,
+    val backgroundArgb: Long = 0xFF000000,
+    val elements: List<SceneElement> = emptyList()
+) {
+    init {
+        require(elements.map { it.id }.distinct().size == elements.size) {
+            "Element IDs must be unique within a layout variant"
+        }
+        require(elements.map { it.zIndex }.distinct().size == elements.size) {
+            "Element z-index values must be unique within a layout variant"
+        }
+    }
+}
+
 enum class SceneSourceType {
     TEXT, IMAGE, GIF, VIDEO, SHARE_SCREEN, CAMERA, USB_VIDEO, EXTENSION
 }
@@ -47,7 +64,13 @@ data class SceneProject(
     val scenes: List<Scene> = emptyList(),
     val sources: List<SceneSource> = emptyList(),
     val assets: List<SceneAsset> = emptyList(),
-    val version: Int = CURRENT_VERSION
+    val version: Int = CURRENT_VERSION,
+    /** Persisted LIVE output orientation; schema v4 normalizes legacy scenes to this canvas. */
+    val liveOrientation: CanvasOrientation = scenes.firstOrNull { it.id == activeSceneId }?.canvas?.orientation
+        ?: scenes.firstOrNull()?.canvas?.orientation
+        ?: CanvasOrientation.PORTRAIT,
+    /** SINGLE preserves legacy projects; DUAL requires an independent alternate layout per scene. */
+    val layoutMode: SceneLayoutMode = SceneLayoutMode.SINGLE
 ) {
     init {
         require(id.isNotBlank())
@@ -71,11 +94,19 @@ data class SceneProject(
             "Every source asset reference must resolve within this project"
         }
         val sourceIds = sources.mapTo(mutableSetOf()) { it.id }
-        require(scenes.all { scene -> scene.elements.all { it.sourceId in sourceIds } }) {
-            "Every scene element must reference a source in this project"
+        require(scenes.all { scene ->
+            scene.elements.all { it.sourceId in sourceIds } &&
+                scene.alternateLayout?.elements?.all { it.sourceId in sourceIds } != false
+        }) {
+            "Every scene layout element must reference a source in this project"
         }
         require(activeSceneId == null || scenes.any { it.id == activeSceneId }) {
             "Active scene must belong to this project"
+        }
+        if (layoutMode == SceneLayoutMode.DUAL) {
+            require(scenes.all { it.alternateLayout != null }) {
+                "Dual layout projects require a second orientation layout for every scene"
+            }
         }
     }
 
@@ -90,8 +121,23 @@ data class Scene(
     val name: String,
     val canvas: CanvasSize = CanvasSize.DEFAULT_PORTRAIT,
     val backgroundArgb: Long = 0xFF000000,
-    val elements: List<SceneElement> = emptyList()
+    val elements: List<SceneElement> = emptyList(),
+    /** Independent opposite-orientation layout; null keeps legacy single-layout scenes unchanged. */
+    val alternateLayout: SceneLayoutVariant? = null
 ) {
+    fun layoutFor(orientation: CanvasOrientation): SceneLayoutVariant? = when {
+        canvas.orientation == orientation -> SceneLayoutVariant(canvas, backgroundArgb, elements)
+        alternateLayout?.canvas?.orientation == orientation -> alternateLayout
+        else -> null
+    }
+
+    fun withLayout(variant: SceneLayoutVariant): Scene = if (variant.canvas.orientation == canvas.orientation) {
+        copy(canvas = variant.canvas, backgroundArgb = variant.backgroundArgb, elements = variant.elements)
+    } else {
+        require(variant.canvas.orientation != canvas.orientation)
+        copy(alternateLayout = variant)
+    }
+
     init {
         require(id.isNotBlank())
         require(projectId.isNotBlank())
@@ -101,6 +147,18 @@ data class Scene(
         }
         require(elements.map { it.zIndex }.distinct().size == elements.size) {
             "Element z-index values must be unique within a scene"
+        }
+        alternateLayout?.let { alternate ->
+            require(alternate.canvas.orientation != canvas.orientation) {
+                "Alternate layout must use the opposite canvas orientation"
+            }
+            require(elements.map { it.id }.toSet() == alternate.elements.map { it.id }.toSet()) {
+                "Both layout variants must preserve the same logical element IDs"
+            }
+            val primarySources = elements.associate { it.id to it.sourceId }
+            require(alternate.elements.all { primarySources[it.id] == it.sourceId }) {
+                "Layout variants must preserve each logical element's source"
+            }
         }
     }
 }

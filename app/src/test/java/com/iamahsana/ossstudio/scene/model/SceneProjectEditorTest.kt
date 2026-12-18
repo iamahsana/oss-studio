@@ -677,4 +677,184 @@ class SceneProjectEditorTest {
         assertTrue(ordered.all { it.top >= 0f && it.bottom <= 1920f })
     }
 
+
+    @Test
+    fun createAlternateLayoutFitsUniformlyAndPreservesLogicalElementIdentity() {
+        val original = project()
+        val updated = SceneProjectEditor.createAlternateLayout(original, "scene", 20L)
+        val scene = updated.scenes.single()
+        val alternate = scene.alternateLayout!!
+
+        assertEquals(CanvasSize.DEFAULT_LANDSCAPE, alternate.canvas)
+        assertEquals(scene.elements.map { it.id }, alternate.elements.map { it.id })
+        assertEquals(scene.elements.map { it.sourceId }, alternate.elements.map { it.sourceId })
+        assertEquals(656.25f, alternate.elements.first().transform.x, 0.001f)
+        assertEquals(180f, alternate.elements.first().transform.width, 0.001f)
+        assertEquals(0, original.scenes.single().alternateLayout?.elements?.size ?: 0)
+    }
+
+    @Test
+    fun updateLayoutChangesOnlyRequestedOrientation() {
+        val withAlternate = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val beforePrimary = withAlternate.scenes.single().elements
+        val updated = SceneProjectEditor.updateLayout(
+            withAlternate, "scene", CanvasOrientation.LANDSCAPE, 30L
+        ) { layout ->
+            layout.copy(backgroundArgb = 0xFF123456)
+        }
+        val scene = updated.scenes.single()
+
+        assertEquals(beforePrimary, scene.elements)
+        assertEquals(0xFF123456, scene.alternateLayout!!.backgroundArgb)
+    }
+
+    @Test
+    fun updateLayoutRejectsMissingOrientationInsteadOfFallingBack() {
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            SceneProjectEditor.updateLayout(
+                project(), "scene", CanvasOrientation.LANDSCAPE, 20L
+            ) { it }
+        }
+        assertTrue(error.message!!.contains("does not exist"))
+    }
+
+    @Test
+    fun dualModeRequiresEverySceneToHaveAlternateLayout() {
+        assertThrows(IllegalArgumentException::class.java) {
+            SceneProjectEditor.setLayoutMode(project(), SceneLayoutMode.DUAL, 20L)
+        }
+        val withAlternate = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val dual = SceneProjectEditor.setLayoutMode(withAlternate, SceneLayoutMode.DUAL, 30L)
+        assertEquals(SceneLayoutMode.DUAL, dual.layoutMode)
+    }
+
+    @Test
+    fun addElementKeepsLogicalIdentityAcrossBothLayouts() {
+        val dualLayout = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val updated = SceneProjectEditor.addElement(dualLayout, "scene", "a", 30L)
+        val scene = updated.scenes.single()
+        assertEquals(scene.elements.map { it.id }.toSet(), scene.alternateLayout!!.elements.map { it.id }.toSet())
+        assertEquals(scene.elements.map { it.sourceId }.toSet(), scene.alternateLayout.elements.map { it.sourceId }.toSet())
+    }
+
+    @Test
+    fun duplicateAndRemoveElementUpdateBothLayouts() {
+        val dualLayout = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val duplicated = SceneProjectEditor.duplicateElement(dualLayout, "scene", "first", 30L)
+        val duplicatedScene = duplicated.scenes.single()
+        assertEquals(duplicatedScene.elements.map { it.id }.toSet(), duplicatedScene.alternateLayout!!.elements.map { it.id }.toSet())
+        val duplicateId = duplicatedScene.elements.first { it.id != "first" && it.id != "second" }.id
+        val removed = SceneProjectEditor.removeElement(duplicated, "scene", duplicateId, 40L)
+        val removedScene = removed.scenes.single()
+        assertEquals(removedScene.elements.map { it.id }.toSet(), removedScene.alternateLayout!!.elements.map { it.id }.toSet())
+        assertFalse(removedScene.elements.any { it.id == duplicateId })
+    }
+
+    @Test
+    fun removingSourceRemovesItsElementsFromBothLayouts() {
+        val dualLayout = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val updated = SceneProjectEditor.removeSource(dualLayout, "a", 30L)
+        val scene = updated.scenes.single()
+        assertEquals(scene.elements.map { it.id }.toSet(), scene.alternateLayout!!.elements.map { it.id }.toSet())
+        assertFalse(scene.alternateLayout.elements.any { it.sourceId == "a" })
+    }
+
+    @Test
+    fun movingLayerKeepsBothVariantsWithSameLogicalLayerOrder() {
+        val dualLayout = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val updated = SceneProjectEditor.moveElement(dualLayout, "scene", "second", 0, 30L)
+        val scene = updated.scenes.single()
+        assertEquals(
+            scene.elements.sortedBy { it.zIndex }.map { it.id },
+            scene.alternateLayout!!.elements.sortedBy { it.zIndex }.map { it.id }
+        )
+    }
+
+    @Test
+    fun movingAlternateLayerDoesNotChangePrimaryLayerOrder() {
+        val dualLayout = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val beforePrimaryOrder = dualLayout.scenes.single().elements.sortedBy { it.zIndex }.map { it.id }
+        val updated = SceneProjectEditor.moveElementInLayout(
+            dualLayout, "scene", "second", 0, CanvasOrientation.LANDSCAPE, 30L
+        )
+        val scene = updated.scenes.single()
+        assertEquals(beforePrimaryOrder, scene.elements.sortedBy { it.zIndex }.map { it.id })
+        assertEquals(
+            listOf("second", "first"),
+            scene.alternateLayout!!.elements.sortedBy { it.zIndex }.map { it.id }
+        )
+    }
+
+    @Test
+    fun movingPrimaryLayerDoesNotChangeAlternateLayerOrder() {
+        val dualLayout = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val beforeAlternateOrder = dualLayout.scenes.single().alternateLayout!!.elements
+            .sortedBy { it.zIndex }.map { it.id }
+        val updated = SceneProjectEditor.moveElementInLayout(
+            dualLayout, "scene", "second", 0, CanvasOrientation.PORTRAIT, 30L
+        )
+        val scene = updated.scenes.single()
+        assertEquals(
+            beforeAlternateOrder,
+            scene.alternateLayout!!.elements.sortedBy { it.zIndex }.map { it.id }
+        )
+        assertEquals(
+            listOf("second", "first"),
+            scene.elements.sortedBy { it.zIndex }.map { it.id }
+        )
+    }
+
+    @Test
+    fun editingPromotedAlternateLayoutRestoresWithoutChangingPrimaryGeometry() {
+        val original = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val primaryBefore = original.scenes.single().elements
+        val projected = SceneProjectEditor.projectForOrientation(
+            original, "scene", CanvasOrientation.LANDSCAPE
+        )
+        val selected = projected.scenes.single()
+        assertEquals(CanvasOrientation.LANDSCAPE, selected.canvas.orientation)
+
+        val changed = SceneProjectEditor.updateTransform(
+            projected,
+            "scene",
+            "first",
+            selected.elements.first().transform.copy(x = 900f, y = 300f),
+            30L
+        )
+        val restored = SceneProjectEditor.restoreOrientationEdit(
+            original, changed, "scene", CanvasOrientation.LANDSCAPE
+        )
+        val result = restored.scenes.single()
+
+        assertEquals(primaryBefore, result.elements)
+        assertEquals(900f, result.alternateLayout!!.elements.first { it.id == "first" }.transform.x)
+        assertEquals(300f, result.alternateLayout.elements.first { it.id == "first" }.transform.y)
+    }
+
+    @Test
+    fun alternateLayoutLockStateControlsEditingIndependently() {
+        val original = SceneProjectEditor.createAlternateLayout(project(), "scene", 20L)
+        val unlockedAlternate = SceneProjectEditor.updateLayout(
+            original, "scene", CanvasOrientation.LANDSCAPE, 30L
+        ) { layout ->
+            layout.copy(elements = layout.elements.map {
+                if (it.id == "first") it.copy(locked = false) else it
+            })
+        }
+        val primaryLocked = SceneProjectEditor.setElementLocked(
+            unlockedAlternate, "scene", "first", true, 40L
+        )
+        val projected = SceneProjectEditor.projectForOrientation(
+            primaryLocked, "scene", CanvasOrientation.LANDSCAPE
+        )
+        val transform = projected.scenes.single().elements.first { it.id == "first" }.transform
+        val edited = SceneProjectEditor.updateTransform(
+            projected, "scene", "first", transform.copy(x = 700f), 50L
+        )
+        val restored = SceneProjectEditor.restoreOrientationEdit(
+            primaryLocked, edited, "scene", CanvasOrientation.LANDSCAPE
+        )
+        assertEquals(700f, restored.scenes.single().alternateLayout!!.elements.first { it.id == "first" }.transform.x)
+        assertTrue(restored.scenes.single().elements.first { it.id == "first" }.locked)
+    }
 }

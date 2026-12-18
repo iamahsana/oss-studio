@@ -31,6 +31,7 @@ class SceneProjectOrientationConverterTest {
         val result = converted.scenes.single()
         val transform = result.elements.single().transform
 
+        assertEquals(CanvasOrientation.LANDSCAPE, converted.liveOrientation)
         assertEquals(CanvasSize.DEFAULT_LANDSCAPE, result.canvas)
         assertEquals(712.5f, transform.x, 0.001f)
         assertEquals(112.5f, transform.y, 0.001f)

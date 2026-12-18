@@ -1,11 +1,13 @@
 package com.iamahsana.ossstudio.scene.persistence
 
+import android.content.ContentValues
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.iamahsana.ossstudio.scene.model.*
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.json.JSONObject
@@ -43,7 +45,7 @@ class SceneProjectJsonCodecTest {
         assertEquals(false, transform.flipVertical)
     }
 
-    @Test fun readsLegacySchemaV1AndWritesCurrentSchemaV2() {
+    @Test fun readsLegacySchemaV1AndWritesCurrentSchemaV5() {
         val project=SceneProject(id="legacy",name="Legacy",createdAtEpochMillis=1,updatedAtEpochMillis=2)
         val legacy=JSONObject(SceneProjectJsonCodec.encode(project))
             .put("schemaVersion",1)
@@ -54,7 +56,7 @@ class SceneProjectJsonCodecTest {
 
         assertEquals(project.id,decoded.id)
         assertEquals(project.name,decoded.name)
-        assertEquals(3,rewritten.getInt("schemaVersion"))
+        assertEquals(5,rewritten.getInt("schemaVersion"))
     }
 
     @Test
@@ -78,7 +80,7 @@ class SceneProjectJsonCodecTest {
         val encoded = JSONObject(SceneProjectJsonCodec.encode(project))
         val decoded = SceneProjectJsonCodec.decode(encoded.toString())
 
-        assertEquals(3, encoded.getInt("schemaVersion"))
+        assertEquals(5, encoded.getInt("schemaVersion"))
         assertEquals(project, decoded)
         assertEquals(source.extensionId, decoded.sources.single().extensionId)
         assertEquals(source.typeId, decoded.sources.single().typeId)
@@ -96,6 +98,56 @@ class SceneProjectJsonCodecTest {
 
         assertEquals(project, decoded)
         assertEquals(null, decoded.sources.firstOrNull()?.extensionId)
+    }
+
+    @Test
+    fun databaseGetMigratesLegacyDocumentAndPreservesOriginalRecoveryJson() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val databaseName = "legacy-migration-test-${System.nanoTime()}.db"
+        val database = SceneProjectDatabase(context, databaseName)
+        val project = SceneProject(
+            id = "legacy-db-project",
+            name = "Legacy database project",
+            createdAtEpochMillis = 1,
+            updatedAtEpochMillis = 2,
+            activeSceneId = "main",
+            scenes = listOf(Scene(id = "main", projectId = "legacy-db-project", name = "Main"))
+        )
+        val legacyJson = JSONObject(SceneProjectJsonCodec.encode(project))
+        legacyJson.put("schemaVersion", 3)
+        legacyJson.remove("liveOrientation")
+        val legacy = legacyJson.toString()
+        try {
+            val values = ContentValues().apply {
+                put("id", project.id)
+                put("name", project.name)
+                put("updated_at", project.updatedAtEpochMillis)
+                put("document", legacy)
+            }
+            check(database.writableDatabase.insert("projects", null, values) != -1L)
+
+            val migrated = database.get(project.id)!!
+            assertEquals(CanvasOrientation.PORTRAIT, migrated.liveOrientation)
+            assertEquals(CanvasSize.DEFAULT_PORTRAIT, migrated.scenes.single().canvas)
+            assertEquals(legacy, database.readableDatabase.query(
+                "project_recovery", arrayOf("document"), "project_id=?",
+                arrayOf(project.id), null, null, null, "1"
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                cursor.getString(0)
+            })
+            val storedSchema = database.readableDatabase.query(
+                "projects", arrayOf("document"), "id=?",
+                arrayOf(project.id), null, null, null, "1"
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                JSONObject(cursor.getString(0)).getInt("schemaVersion")
+            }
+            assertEquals(5, storedSchema)
+        } finally {
+            database.close()
+            context.deleteDatabase(databaseName)
+        }
     }
 
     @Test fun rejectsUnsupportedFutureDocumentSchemaBeforeDecoding() {
