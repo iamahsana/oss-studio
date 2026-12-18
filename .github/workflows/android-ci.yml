@@ -65,6 +65,39 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # The release keystore stays in GitHub Actions secrets and is materialized
+      # only in the ephemeral runner. Never commit the keystore or passwords.
+      - name: Prepare release signing keystore
+        if: ${{ secrets.OSS_RELEASE_KEYSTORE_BASE64 != '' }}
+        env:
+          OSS_RELEASE_KEYSTORE_BASE64: ${{ secrets.OSS_RELEASE_KEYSTORE_BASE64 }}
+          OSS_RELEASE_STORE_PASSWORD: ${{ secrets.OSS_RELEASE_STORE_PASSWORD }}
+          OSS_RELEASE_KEY_ALIAS: ${{ secrets.OSS_RELEASE_KEY_ALIAS }}
+          OSS_RELEASE_KEY_PASSWORD: ${{ secrets.OSS_RELEASE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="$RUNNER_TEMP/oss-studio-release.jks"
+          printf '%s' "$OSS_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          echo "OSS_RELEASE_STORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "OSS_RELEASE_STORE_PASSWORD=$OSS_RELEASE_STORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "OSS_RELEASE_KEY_ALIAS=$OSS_RELEASE_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "OSS_RELEASE_KEY_PASSWORD=$OSS_RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: Assemble signed release APK
+        if: ${{ secrets.OSS_RELEASE_KEYSTORE_BASE64 != '' }}
+        run: gradle assembleRelease
+
+      - name: Upload signed release APK
+        if: ${{ secrets.OSS_RELEASE_KEYSTORE_BASE64 != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: oss-studio-release-signed
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
+
   emulator-smoke:
     name: Emulator smoke test (API ${{ matrix.api-level }})
     runs-on: ubuntu-latest
