@@ -17,6 +17,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      OSS_RELEASE_SIGNING_ENABLED: ${{ secrets.OSS_RELEASE_KEYSTORE_BASE64 != '' }}
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -68,7 +70,7 @@ jobs:
       # The release keystore stays in GitHub Actions secrets and is materialized
       # only in the ephemeral runner. Never commit the keystore or passwords.
       - name: Prepare release signing keystore
-        if: ${{ secrets.OSS_RELEASE_KEYSTORE_BASE64 != '' }}
+        if: ${{ env.OSS_RELEASE_SIGNING_ENABLED == 'true' }}
         env:
           OSS_RELEASE_KEYSTORE_BASE64: ${{ secrets.OSS_RELEASE_KEYSTORE_BASE64 }}
           OSS_RELEASE_STORE_PASSWORD: ${{ secrets.OSS_RELEASE_STORE_PASSWORD }}
@@ -86,11 +88,11 @@ jobs:
           echo "OSS_RELEASE_KEY_PASSWORD=$OSS_RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Assemble signed release APK
-        if: ${{ secrets.OSS_RELEASE_KEYSTORE_BASE64 != '' }}
+        if: ${{ env.OSS_RELEASE_SIGNING_ENABLED == 'true' }}
         run: gradle assembleRelease
 
       - name: Upload signed release APK
-        if: ${{ secrets.OSS_RELEASE_KEYSTORE_BASE64 != '' }}
+        if: ${{ env.OSS_RELEASE_SIGNING_ENABLED == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: oss-studio-release-signed
